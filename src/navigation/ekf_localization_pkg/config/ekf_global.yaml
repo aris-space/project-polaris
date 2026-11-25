@@ -284,7 +284,18 @@ ekf_global_node:
     # + status gate writing to `/gps/validated`); per-sensor Mahalanobis on
     # top of that is redundant *and* destabilising.
 
-    # Q[x,x] = Q[y,y] = 1.0 (offline-replay tuning).
+    # Q[x,x] = Q[y,y] = 0.01 (2026-11-25, was 1.0; goes with min_pos_cov_m2 0.05 for
+    # gps_to_map_position in navsat_global_ekf.launch.py).
+    # - Measured DVL dead-reckoning drift on the real bags is far below what Q = 1.0 assumed
+    #   (sigma growing 1 m/sqrt(s), ~24 m after 10 min). With Q = 1.0 the covariance was not honest and any
+    #   underwater position input (SBL, global EKF odom2) would simply be tracked, so no gate could work.
+    # - Replays of the real robot_localization chain (2026-11-24/25):
+    #   * sim with SBL: submerged error 3-5x smaller than with Q = 1.0; Q 0.05 is clearly worse.
+    #   * real lake 2026-10-22 (12 dives): surface error vs RTK median 0.028 / p95 0.18 m
+    #     (Q = 1.0: 0.015 / 0.08 m). The lower GNSS floor recovers part of the surface pull.
+    # - To be re-checked against real lake recordings: the in-water DVL noise may be larger than assumed.
+    #
+    # History, Q = 1.0 (offline-replay tuning):
     #
     # Diagnostic on a smoke-test bag: K[x via GPS x] median 0.032, K[y via GPS y]
     # median 0.0003 (occasionally negative). With R_gps ≈ 2 m² (median σ_x of
@@ -315,8 +326,8 @@ ekf_global_node:
     # Single 4-beam DVL glitches (1.95 m/s, June grid_03) are rejected upstream by the speed
     # cap / jump gate in dvl_a50_pkg, so the wider Mahalanobis gate no longer lets them in.
     process_noise_covariance: [
-      1.0,   0.0,  0.0,  0.0,  0.0,  0.0,  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-      0.0,  1.0,   0.0,  0.0,  0.0,  0.0,  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+      0.01,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+      0.0,  0.01,  0.0,  0.0,  0.0,  0.0,  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
       0.0,  0.0,  0.0005, 0.0,  0.0,  0.0,  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
       0.0,  0.0,  0.0,  0.0001, 0.0,  0.0,  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
       0.0,  0.0,  0.0,  0.0,  0.0001, 0.0,  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,

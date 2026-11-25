@@ -234,7 +234,10 @@ def generate_launch_description():
                                 LaunchConfiguration("datum_alt"),
                                 value_type=float,
                             ),
-                            "min_pos_cov_m2": 0.25,
+                            # 0.05 m^2 (was 0.25, 2026-11-25): with Q[x,y] 0.01 in ekf_global.yaml the
+                            # 0.25 floor let the EKF follow RTK too loosely at the surface (lake 10-22 replay:
+                            # p95 0.23 -> 0.15 m). Only watchdog-passed fixes arrive here, covariance = h_acc^2.
+                            "min_pos_cov_m2": 0.05,
                             "use_sim_time": LaunchConfiguration("use_sim_time"),
                         }],
                         condition=IfCondition(LaunchConfiguration("use_global_ekf")),
