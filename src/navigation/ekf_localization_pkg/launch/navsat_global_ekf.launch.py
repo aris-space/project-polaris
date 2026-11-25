@@ -12,7 +12,7 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, TimerAction
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.descriptions import ParameterValue
 
@@ -21,6 +21,7 @@ def generate_launch_description():
     pkg_dir = get_package_share_directory("ekf_localization_pkg")
     default_navsat_params = Path(pkg_dir, "config", "navsat_transform.yaml")
     default_global_params = Path(pkg_dir, "config", "ekf_global.yaml")
+    default_sbl_params = Path(pkg_dir, "config", "sbl_position_filter.yaml")
 
     return LaunchDescription(
         [
@@ -60,6 +61,20 @@ def generate_launch_description():
                 "use_global_ekf",
                 default_value="true",
                 description="Set false to skip ekf_global_node (navsat-only mode).",
+            ),
+            DeclareLaunchArgument(
+                "sbl_mode",
+                default_value="off",
+                description=(
+                    "SBL in the global EKF: 'off' (default, node not started, EKF as before), 'shadow' "
+                    "(sbl_position_filter runs for diagnostics / surface calibration, NOT fused), 'fuse' "
+                    "(measurement on /odometry/sbl_map = global EKF odom2; field missions)."
+                ),
+            ),
+            DeclareLaunchArgument(
+                "sbl_params_file",
+                default_value=str(default_sbl_params),
+                description="sbl_position_filter parameters (topside pose, error model, gates).",
             ),
             DeclareLaunchArgument(
                 "use_sim_time",
@@ -241,6 +256,30 @@ def generate_launch_description():
                             "use_sim_time": LaunchConfiguration("use_sim_time"),
                         }],
                         condition=IfCondition(LaunchConfiguration("use_global_ekf")),
+                    ),
+                    # sbl_position_filter: SBL pre-filter -> /odometry/sbl_map (global EKF odom2).
+                    # Off unless sbl_mode:=shadow|fuse. GNSS keeps priority; see the node docstring.
+                    Node(
+                        package="ekf_localization_pkg",
+                        executable="sbl_position_filter",
+                        name="sbl_position_filter",
+                        output="screen",
+                        parameters=[
+                            LaunchConfiguration("sbl_params_file"),
+                            {
+                                "datum_lat": ParameterValue(
+                                    LaunchConfiguration("datum_lat"), value_type=float),
+                                "datum_lon": ParameterValue(
+                                    LaunchConfiguration("datum_lon"), value_type=float),
+                                "gnss_topic": LaunchConfiguration("gps_fix_topic"),
+                                "fuse": ParameterValue(
+                                    PythonExpression(["'", LaunchConfiguration("sbl_mode"), "' == 'fuse'"]),
+                                    value_type=bool),
+                                "use_sim_time": LaunchConfiguration("use_sim_time"),
+                            },
+                        ],
+                        condition=IfCondition(PythonExpression(
+                            ["'", LaunchConfiguration("sbl_mode"), "' in ('shadow', 'fuse')"])),
                     ),
                     # gps_odom_cov_floor: legacy path. Kept running for
                     # backward compatibility (publishes /odometry/gps_floored)

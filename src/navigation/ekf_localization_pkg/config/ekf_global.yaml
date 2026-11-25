@@ -182,6 +182,25 @@ ekf_global_node:
     odom1_differential: false
     odom1_relative: false
 
+    # SBL position (x / y only) from sbl_position_filter (/odometry/sbl_map, map frame). Nobody publishes this
+    # topic unless sbl_mode:=fuse (default off; shadow publishes elsewhere), so by default this slot is inert. The node does all outlier handling
+    # (hygiene, EKF-independent consistency window, Huber inflation, relock) and stays muted while good GNSS
+    # exists (validated fix, or raw fix with same-epoch h_acc <= 1.5 m), so GNSS (odom1) has priority and the two
+    # are never fused at the same time. No
+    # rejection threshold here on purpose (same knife-edge / lock-out reasoning as odom1 below).
+    odom2: /odometry/sbl_map
+    odom2_config: [
+      true,  true,  false,
+      false, false, false,
+      false, false, false,
+      false, false, false,
+      false, false, false
+    ]
+    odom2_queue_size: 10
+    odom2_nodelay: false
+    odom2_differential: false
+    odom2_relative: false
+
     # Pressure depth update — consumed via /sensors/pressure/pose_enu_map,
     # which is /sensors/pressure/pose_enu after pressure_pose_frame_fix has
     # subtracted local_anchor_z and relabelled header.frame_id to "map".

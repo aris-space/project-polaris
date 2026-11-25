@@ -18,6 +18,7 @@ def generate_launch_description():
     gps_fix_topic_arg_value = LaunchConfiguration("gps_fix_topic")
     p_surface_pa_arg_value = LaunchConfiguration("p_surface_pa")
     start_ekf_arg_value = LaunchConfiguration("start_ekf")
+    sbl_mode_arg_value = LaunchConfiguration("sbl_mode")
 
     manual_control_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -43,6 +44,7 @@ def generate_launch_description():
             "use_navsat_transform": use_navsat_transform_arg_value,
             "use_global_ekf": use_global_ekf_arg_value,
             "gps_fix_topic": gps_fix_topic_arg_value,
+            "sbl_mode": sbl_mode_arg_value,
             "p_surface_pa": p_surface_pa_arg_value,
             "start_ekf": start_ekf_arg_value,
         }.items(),
@@ -123,6 +125,11 @@ def generate_launch_description():
                     "Surface reference pressure (Pa) for depth from absolute pressure. "
                     "Override with the value read in BlueOS/QGC at the surface (1 hPa = 100 Pa)."
                 ),
+            ),
+            DeclareLaunchArgument(
+                "sbl_mode",
+                default_value="off",
+                description="SBL in the global EKF: 'off' (default; tests), 'shadow' (sbl_position_filter runs, not fused), 'fuse' (field missions). Needs the topside pose in sbl_position_filter.yaml.",
             ),
             DeclareLaunchArgument(
                 "start_ekf",

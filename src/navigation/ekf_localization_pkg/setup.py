@@ -42,6 +42,7 @@ setup(
             "gps_to_map_position = ekf_localization_pkg.gps_to_map_position:main",
             "topic_rate_probe = ekf_localization_pkg.topic_rate_probe:main",
             "tf_rate_probe = ekf_localization_pkg.tf_rate_probe:main",
+            "sbl_position_filter = ekf_localization_pkg.sbl_position_filter:main",
         ],
     },
 )
