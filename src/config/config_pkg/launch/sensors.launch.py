@@ -21,6 +21,9 @@ def generate_launch_description():
     #     "temperature_respawn", default="true"
     # )
     xsens_respawn_arg_value = LaunchConfiguration("xsens_respawn", default="true")
+    start_calibration_monitor_arg_value = LaunchConfiguration(
+        "start_calibration_monitor", default="true"
+    )
     start_imu_yaw_correction_arg_value = LaunchConfiguration(
         "start_imu_yaw_correction", default="true"
     )
@@ -139,6 +142,20 @@ def generate_launch_description():
         condition=IfCondition(start_imu_yaw_correction_arg_value),
     )
 
+    # Stamped, latched records of calibrations that otherwise leave no time in a bag (for the heading
+    # start of the particle filter): Xsens gyro-bias estimation (/calibration/xsens_gyro_bias) and the
+    # topside unit heading (/calibration/sbl_topside_heading, polled over HTTP). The yaw-offset record
+    # (/calibration/imu_yaw_offset) is published by imu_yaw_correction itself.
+    calibration_monitor_node = Node(
+        package="ekf_localization_pkg",
+        executable="calibration_monitor",
+        name="calibration_monitor",
+        output="screen",
+        respawn=True,
+        respawn_delay=2.0,
+        condition=IfCondition(start_calibration_monitor_arg_value),
+    )
+
     dvl_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(dvl_a50_pkg_dir, "launch", "launch_dvl.launch.py")
@@ -250,6 +267,14 @@ def generate_launch_description():
                 ),
             ),
             DeclareLaunchArgument(
+                "start_calibration_monitor",
+                default_value="true",
+                description=(
+                    "Start calibration_monitor: stamped, latched records of the Xsens gyro-bias "
+                    "estimation and of the topside unit heading (/calibration/*)."
+                ),
+            ),
+            DeclareLaunchArgument(
                 "dvl_respawn",
                 default_value="true",
                 description="Respawn DVL nodes if they exit/crash.",
@@ -345,6 +370,7 @@ def generate_launch_description():
             # temperature_launch,
             xsens_launch,
             imu_yaw_correction_node,
+            calibration_monitor_node,
             dvl_launch,
             keller_launch,
             usb_cam_launch,

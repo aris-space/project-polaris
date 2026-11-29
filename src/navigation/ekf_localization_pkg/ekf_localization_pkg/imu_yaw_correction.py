@@ -50,6 +50,13 @@ crab_correction             Subtract the DVL crab angle from the bearing (defaul
 odom_topic                  Body-frame velocity source (default /odometry/filtered/local)
 crab_min_speed_mps          Min mean body speed to trust the crab angle (default 0.05)
 crab_max_deg                Larger crab angles are not applied, status warn_crab (default 20)
+calibration_event_topic     Stamped, latched record of the offset in use (custom_msgs/CalibrationEvent,
+                            default /calibration/imu_yaw_offset). Published at node start (status
+                            "startup": a restart resets the offset!), after every applied calibration
+                            (ok / warn_turned / warn_crab, window = IMU stamps of the first and last
+                            sample) and when yaw_offset_deg is set by hand (set_by_parameter). Aborted
+                            calibrations do not change the offset, so they do not replace this record;
+                            they only appear on ~/calibration_result (whose JSON now has time_s).
 """
 from __future__ import annotations
 
@@ -71,6 +78,11 @@ from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu, NavSatFix
 from std_msgs.msg import Float64, String
 from std_srvs.srv import Trigger
+
+from ekf_localization_pkg.calibration_event import (
+    create_calibration_publisher,
+    make_calibration_event,
+)
 
 try:
     from ublox_ubx_msgs.msg import UBXNavPVT as _UBXNavPVT
@@ -154,6 +166,7 @@ class ImuYawCorrection(Node):
         self.declare_parameter("odom_topic", "/odometry/filtered/local")
         self.declare_parameter("crab_min_speed_mps", 0.05)
         self.declare_parameter("crab_max_deg", 20.0)
+        self.declare_parameter("calibration_event_topic", "/calibration/imu_yaw_offset")
 
         input_topic: str = self.get_parameter("input_topic").value
         output_topic: str = self.get_parameter("output_topic").value
@@ -171,12 +184,22 @@ class ImuYawCorrection(Node):
         )
         self._result_pub = self.create_publisher(String, "~/calibration_result", _latched)
         self._offset_pub = self.create_publisher(Float64, "~/yaw_offset_deg", _latched)
+        # Stamped record of the offset in use (time + value), see calibration_event_topic.
+        self._event_pub = create_calibration_publisher(
+            self, str(self.get_parameter("calibration_event_topic").value)
+        )
+        self._applying_calibration = False  # True while a calibration sets yaw_offset_deg
 
         # Yaw rotation cache (half-angle quaternion for orientation rotation about +Z).
         self._yaw_offset_rad: float = 0.0
         self._q_yaw_w: float = 1.0
         self._q_yaw_z: float = 0.0
         self._update_yaw_cache(float(self.get_parameter("yaw_offset_deg").value))
+        self._publish_event(
+            "startup", math.degrees(self._yaw_offset_rad),
+            detail={"note": "node started; offset from the yaw_offset_deg parameter "
+                            "(0 = not calibrated since this start)"},
+        )
 
         # Latest sensor state (for calibration).
         self._latest_imu: Imu | None = None
@@ -190,6 +213,8 @@ class ImuYawCorrection(Node):
         self._cal_head_mot_samples: list[tuple[float, float]] = []  # (yaw_enu_rad, head_acc_deg)
         self._cal_head_mot_rejected: list[float] = []  # head_acc_deg of gated-out samples
         self._cal_vel_samples: list[tuple[float, float]] = []  # body (vx, vy) m/s
+        self._cal_first_stamp = None  # IMU header stamp of the first / last yaw sample in the window
+        self._cal_last_stamp = None
         self._cal_timer = None
 
         # I/O.
@@ -255,7 +280,20 @@ class ImuYawCorrection(Node):
 
     def _publish_result(self, **fields) -> None:
         fields["offset_applied_deg"] = round(math.degrees(self._yaw_offset_rad), 3)
+        # Node clock (Jetson clock, same as the sensor stamps): the String has no header.
+        fields["time_s"] = round(self.get_clock().now().nanoseconds * 1e-9, 3)
         self._result_pub.publish(String(data=json.dumps(fields)))
+
+    def _publish_event(self, status: str, offset_deg: float, window_start=None, window_end=None,
+                       detail: dict | None = None) -> None:
+        """Stamped, latched record of the offset in use (see calibration_event_topic)."""
+        if self._event_pub is None:
+            return
+        self._event_pub.publish(make_calibration_event(
+            self.get_clock().now().to_msg(), "imu_yaw_offset", status,
+            value=offset_deg, unit="deg",
+            window_start=window_start, window_end=window_end, detail=detail,
+        ))
 
     def _on_param_change(self, params) -> SetParametersResult:
         for p in params:
@@ -266,7 +304,13 @@ class ImuYawCorrection(Node):
                     return SetParametersResult(
                         successful=False, reason="yaw_offset_deg must be a number"
                     )
+                old_deg = math.degrees(self._yaw_offset_rad)
                 self._update_yaw_cache(val)
+                if not self._applying_calibration:
+                    # Set by hand (ros2 param set / launch override): record it with its time.
+                    self._publish_event(
+                        "set_by_parameter", val, detail={"offset_old_deg": round(old_deg, 3)}
+                    )
                 self.get_logger().info(
                     f"yaw_offset_deg → {val:+.3f}° (applies to next /imu/data message)"
                 )
@@ -355,6 +399,8 @@ class ImuYawCorrection(Node):
         self._cal_head_mot_samples = []
         self._cal_head_mot_rejected = []
         self._cal_vel_samples = []
+        self._cal_first_stamp = None
+        self._cal_last_stamp = None
         self._cal_timer = self.create_timer(0.1, self._on_calibration_tick)
         self._publish_result(status="running", duration_s=duration)
 
@@ -377,6 +423,9 @@ class ImuYawCorrection(Node):
         if self._latest_imu is not None:
             o = self._latest_imu.orientation
             self._cal_yaw_samples.append(_yaw_from_quat(o.x, o.y, o.z, o.w))
+            if self._cal_first_stamp is None:
+                self._cal_first_stamp = self._latest_imu.header.stamp
+            self._cal_last_stamp = self._latest_imu.header.stamp
 
         duration = float(self.get_parameter("yaw_calibration_duration_s").value)
         elapsed = (self.get_clock().now() - self._cal_start_time).nanoseconds / 1e9
@@ -479,9 +528,13 @@ class ImuYawCorrection(Node):
         old_offset_deg = math.degrees(self._yaw_offset_rad)
 
         # Apply via parameter; the on-set callback updates the rotation cache.
-        self.set_parameters([
-            Parameter("yaw_offset_deg", Parameter.Type.DOUBLE, new_offset_deg)
-        ])
+        self._applying_calibration = True
+        try:
+            self.set_parameters([
+                Parameter("yaw_offset_deg", Parameter.Type.DOUBLE, new_offset_deg)
+            ])
+        finally:
+            self._applying_calibration = False
 
         max_spread = float(self.get_parameter("max_yaw_spread_deg").value)
         status = "ok" if spread_deg <= max_spread else "warn_turned"
@@ -500,13 +553,30 @@ class ImuYawCorrection(Node):
             crab_info=crab_info,
             **hm_info,
         )
-        log = self.get_logger().info if status == "ok" else self.get_logger().warn
-        log(
+        # Stamped record (time + value): window = IMU stamps of the first and last yaw sample.
+        self._publish_event(
+            status, new_offset_deg,
+            window_start=self._cal_first_stamp, window_end=self._cal_last_stamp,
+            detail=dict(
+                offset_old_deg=round(old_offset_deg, 3),
+                n_imu_samples=len(self._cal_yaw_samples),
+                imu_yaw_spread_deg=round(spread_deg, 1),
+                source=source_str,
+                crab_deg=None if crab_deg is None else round(crab_deg, 1),
+            ),
+        )
+        text = (
             f"Yaw calibration {'complete' if status == 'ok' else 'APPLIED BUT SUSPECT (' + status + ')'}. "
             f"Source: {source_str}; {crab_info}. Heading(ENU)={math.degrees(bearing_rad):+.3f}°, "
             f"avg IMU yaw={math.degrees(avg_yaw_rad):+.3f}° (spread {spread_deg:.1f}°)  →  "
             f"yaw_offset_deg {old_offset_deg:+.2f}° → {new_offset_deg:+.3f}° (applied to /imu/data_corrected)."
         )
+        # Two separate call sites: rclpy raises "Logger severity cannot be changed between calls" if one
+        # call site logs with different severities (an ok calibration after a suspect one crashed the node).
+        if status == "ok":
+            self.get_logger().info(text)
+        else:
+            self.get_logger().warn(text)
 
     def _abort(self, reason: str, **fields) -> None:
         self.get_logger().warn(
