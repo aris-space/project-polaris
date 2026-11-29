@@ -21,6 +21,7 @@
   <exec_depend>python3-pyproj</exec_depend>
   <!-- calibration records (custom_msgs/CalibrationEvent); imported lazily, nodes run without them -->
   <exec_depend>custom_msgs</exec_depend>
+  <exec_depend>builtin_interfaces</exec_depend>
   <exec_depend>xsens_mti_ros2_driver</exec_depend>
   <exec_depend>python3-requests</exec_depend>
 

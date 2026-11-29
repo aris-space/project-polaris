@@ -24,6 +24,7 @@ def generate_launch_description():
     start_calibration_monitor_arg_value = LaunchConfiguration(
         "start_calibration_monitor", default="true"
     )
+    start_heading_check_arg_value = LaunchConfiguration("start_heading_check", default="true")
     start_imu_yaw_correction_arg_value = LaunchConfiguration(
         "start_imu_yaw_correction", default="true"
     )
@@ -140,6 +141,19 @@ def generate_launch_description():
             }
         ],
         condition=IfCondition(start_imu_yaw_correction_arg_value),
+    )
+
+    # Live check of the heading in use against the RTK course (minus the DVL crab angle) on straight
+    # surface legs: /heading_check/error_deg, /heading_check/status and the stamped record
+    # /calibration/heading_check. Idle until the EKFs and the GNSS map positions are up.
+    heading_check_node = Node(
+        package="ekf_localization_pkg",
+        executable="heading_check",
+        name="heading_check",
+        output="screen",
+        respawn=True,
+        respawn_delay=2.0,
+        condition=IfCondition(start_heading_check_arg_value),
     )
 
     # Stamped, latched records of calibrations that otherwise leave no time in a bag (for the heading
@@ -267,6 +281,14 @@ def generate_launch_description():
                 ),
             ),
             DeclareLaunchArgument(
+                "start_heading_check",
+                default_value="true",
+                description=(
+                    "Start heading_check: heading in use vs RTK course on straight surface legs "
+                    "(/heading_check/*, /calibration/heading_check)."
+                ),
+            ),
+            DeclareLaunchArgument(
                 "start_calibration_monitor",
                 default_value="true",
                 description=(
@@ -371,6 +393,7 @@ def generate_launch_description():
             xsens_launch,
             imu_yaw_correction_node,
             calibration_monitor_node,
+            heading_check_node,
             dvl_launch,
             keller_launch,
             usb_cam_launch,

@@ -140,6 +140,22 @@ Aborted calibrations leave the offset unchanged and only appear on
 
 ---
 
+### `heading_check`
+
+Live check of the heading in use (`/imu/data_corrected`) against RTK. The true heading is the course over
+ground from `/odometry/gps_map` minus the crab angle from the DVL body velocity. A window is only evaluated
+on straight legs at the surface with good GNSS. Started by `config_pkg`'s `sensors.launch.py`
+(`start_heading_check:=true`) and stays idle until the EKFs and the GNSS map positions are up.
+
+It publishes the following topics:
+- `/heading_check/error_deg` (latched median);
+- `/heading_check/status` (JSON);
+- `/calibration/heading_check` (`custom_msgs/CalibrationEvent`, one per evaluated window): `value` = this
+  window's error, `window_start`/`window_end` = the GNSS samples that bound it, and `detail` = the true,
+  our and raw IMU heading plus the suggested `yaw_offset_deg`.
+
+A series of these records over a run gives the heading drift against RTK.
+
 ### `calibration_monitor`
 
 Stamped, latched records of calibrations that otherwise leave no time in a bag. They are needed for the
