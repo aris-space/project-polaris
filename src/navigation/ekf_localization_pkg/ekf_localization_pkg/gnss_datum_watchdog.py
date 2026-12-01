@@ -94,6 +94,8 @@ class GnssDatumWatchdog(Node):
     navsat_params_file   Base navsat_transform YAML path      (default: package navsat_transform.yaml)
     global_ekf_params_file  Global EKF YAML path             (default: package ekf_global.yaml)
     use_global_ekf       Also launch ekf_global_node         (default true)
+    sbl_mode             SBL in the global EKF: off (default) | shadow (filter runs, not fused) | fuse
+    sbl_params_file      sbl_position_filter YAML path       (default: package sbl_position_filter.yaml)
 
     After the datum is set, every incoming fix is validated by:
       - status >= 0 and |lat| > 0.1° (null-island guard)
@@ -123,7 +125,25 @@ class GnssDatumWatchdog(Node):
         self.declare_parameter("h_acc_fallback_after_s", 300.0)
         self.declare_parameter("max_fix_distance_m", 100_000.0)
         self.declare_parameter("post_lock_gate", True)
-        self.declare_parameter("post_lock_h_acc_max_m", 0.30)
+        # 0.30 -> 1.5 m (Gleb 2026-11-25): GNSS that is clearly better than the SBL (float at the surface, maybe
+        # under clear ice) is FUSED with its honest same-epoch covariance h_acc^2 instead of dropped; the same
+        # threshold mutes the SBL in sbl_position_filter (gnss_mute_h_acc_m), so there is no band where neither is
+        # used. Protection against wrong accuracy reports stays: same-epoch h_acc, gnss_fix_ok, 3-fix re-entry.
+        # PRELIMINARY: to be checked by a GNSS replay (lake 10-22 / June grid) before it goes to the vehicle.
+        # Offline check 2026-11-25 (gnss_hacc_honesty_nodr.py; reference = RTK fixes before/after, no dead
+        # reckoning): the claimed h_acc of non-RTK fixes (0.3-1.5 m) is honest in all checked bags, open water and
+        # near ice (Zermatt 04-30): error ~0.4-0.5 x h_acc, > 3 x h_acc in <= 0.1 %, worst 1.9 m. (An earlier
+        # version with the old recorded local EKF as reference showed a 95 m fix and "dishonest near ice" - both
+        # were reference artefacts.) GNSS under clear ice from depth is still untested (calibration item, March).
+        self.declare_parameter("post_lock_h_acc_max_m", 1.5)
+        # Jump check (a precaution, not driven by the data above; cf. the 2026-10-14 pool fixes up to 36 m wrong):
+        # a fix must agree with the previous gate-passing fix moved by the local-EKF displacement
+        # (DVL + IMU), within max(post_lock_jump_floor_m, post_lock_jump_sigma * combined h_acc). Not applied across
+        # gaps longer than post_lock_jump_max_gap_s (after a dive the first fixes re-open the gate as before).
+        self.declare_parameter("post_lock_jump_check", True)
+        self.declare_parameter("post_lock_jump_floor_m", 2.0)
+        self.declare_parameter("post_lock_jump_sigma", 4.0)
+        self.declare_parameter("post_lock_jump_max_gap_s", 5.0)
         self.declare_parameter("post_lock_reentry_good_fixes", 3)
         self.declare_parameter("post_lock_replace_covariance", True)
         self.declare_parameter("pvt_topic", "/ubx_nav_pvt")
@@ -134,6 +154,8 @@ class GnssDatumWatchdog(Node):
         self.declare_parameter("navsat_params_file", "")
         self.declare_parameter("global_ekf_params_file", "")
         self.declare_parameter("use_global_ekf", True)
+        self.declare_parameter("sbl_mode", "off")
+        self.declare_parameter("sbl_params_file", "")
         # ── Bootstrap: publish a one-shot PoseWithCovarianceStamped to
         # /ekf_global_node/set_pose at watchdog spawn time, so the global EKF
         # starts from a known-correct state (datum origin, local-EKF orientation)
@@ -162,6 +184,13 @@ class GnssDatumWatchdog(Node):
         self._max_fix_distance_m: float = self.get_parameter("max_fix_distance_m").value
         self._gate_enabled: bool = bool(self.get_parameter("post_lock_gate").value)
         self._gate_h_acc_max_m: float = float(self.get_parameter("post_lock_h_acc_max_m").value)
+        self._jump_check: bool = bool(self.get_parameter("post_lock_jump_check").value)
+        self._jump_floor_m: float = float(self.get_parameter("post_lock_jump_floor_m").value)
+        self._jump_sigma: float = float(self.get_parameter("post_lock_jump_sigma").value)
+        self._jump_max_gap_s: float = float(self.get_parameter("post_lock_jump_max_gap_s").value)
+        # previous fix that passed the accuracy checks: (stamp_s, east_m, north_m, odom_x, odom_y, h_acc)
+        self._jump_prev = None
+        self._n_gps_rejected_jump = 0
         self._gate_reentry_n: int = int(self.get_parameter("post_lock_reentry_good_fixes").value)
         self._gate_replace_cov: bool = bool(self.get_parameter("post_lock_replace_covariance").value)
         self._ubx_match_max_s: float = float(self.get_parameter("ubx_stamp_match_max_s").value)
@@ -189,6 +218,11 @@ class GnssDatumWatchdog(Node):
         self._navsat_params: str = self.get_parameter("navsat_params_file").value
         self._global_ekf_params: str = self.get_parameter("global_ekf_params_file").value
         self._use_global_ekf: bool = bool(self.get_parameter("use_global_ekf").value)
+        self._sbl_mode: str = str(self.get_parameter("sbl_mode").value).strip().lower()
+        if self._sbl_mode not in ("off", "shadow", "fuse"):
+            self.get_logger().warn(f"sbl_mode '{self._sbl_mode}' unknown -> off")
+            self._sbl_mode = "off"
+        self._sbl_params: str = self.get_parameter("sbl_params_file").value
         self._fix_topic = fix_topic
         self._use_sim_time: bool = bool(self.get_parameter("use_sim_time").value)
 
@@ -404,6 +438,8 @@ class GnssDatumWatchdog(Node):
         if h_acc <= 0.0 or h_acc > self._gate_h_acc_max_m:
             self._gate_reject(f"h_acc {h_acc:.2f} m > {self._gate_h_acc_max_m:.2f} m")
             return False
+        if self._jump_check and not self._jump_ok(msg, stamp, h_acc):
+            return False
         self._gate_good_streak += 1
         if not self._gate_open:
             if self._gate_good_streak < self._gate_reentry_n:
@@ -425,6 +461,32 @@ class GnssDatumWatchdog(Node):
             cov[1] = cov[3] = 0.0
             msg.position_covariance = cov
             msg.position_covariance_type = NavSatFix.COVARIANCE_TYPE_DIAGONAL_KNOWN
+        return True
+
+    def _jump_ok(self, msg: NavSatFix, stamp: float, h_acc: float) -> bool:
+        """Plausibility against the previous fix moved with the local-EKF displacement (catches single gross fixes
+        that claim a good h_acc). The current fix becomes the new reference either way, so a real jump re-opens
+        the gate after post_lock_reentry_good_fixes consistent fixes."""
+        if self._datum_lat is None:
+            return True
+        lat0 = math.radians(self._datum_lat)
+        e = math.radians(msg.longitude - self._datum_lon) * 6371000.0 * math.cos(lat0)
+        n = math.radians(msg.latitude - self._datum_lat) * 6371000.0
+        odom = self._latest_local_odom
+        ox = odom.pose.pose.position.x if odom is not None else None
+        oy = odom.pose.pose.position.y if odom is not None else None
+        prev = self._jump_prev
+        self._jump_prev = (stamp, e, n, ox, oy, h_acc)
+        if prev is None or stamp - prev[0] > self._jump_max_gap_s or stamp <= prev[0]:
+            return True
+        dx = (ox - prev[3]) if (ox is not None and prev[3] is not None) else 0.0
+        dy = (oy - prev[4]) if (oy is not None and prev[4] is not None) else 0.0
+        miss = math.hypot(e - (prev[1] + dx), n - (prev[2] + dy))
+        lim = max(self._jump_floor_m, self._jump_sigma * math.hypot(h_acc, prev[5]))
+        if miss > lim:
+            self._n_gps_rejected_jump += 1
+            self._gate_reject(f"jump {miss:.1f} m > {lim:.1f} m vs dead reckoning (h_acc {h_acc:.2f} m)")
+            return False
         return True
 
     def _on_hp_pos(self, msg: _UBXNavHPPosLLH) -> None:
@@ -769,6 +831,9 @@ class GnssDatumWatchdog(Node):
             cmd.append(f"navsat_params_file:={self._navsat_params}")
         if self._global_ekf_params:
             cmd.append(f"global_ekf_params_file:={self._global_ekf_params}")
+        cmd.append(f"sbl_mode:={self._sbl_mode}")
+        if self._sbl_params:
+            cmd.append(f"sbl_params_file:={self._sbl_params}")
 
         subprocess.Popen(cmd)
         self.get_logger().info(
