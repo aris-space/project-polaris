@@ -1,0 +1,202 @@
+# Start-up checklist for the Foxglove "Start-up (POLARIS)" panel, run by config_pkg/startup_manager.
+#
+# Order and texts can be changed here without rebuilding the panel: the panel only renders what the
+# manager publishes on /startup/state.
+#
+# step fields:
+#   id, label, hint (instruction shown under the label)
+#   requires: step ids that must be ready before the step's actions are enabled (the panel can still
+#             run an action anyway after a confirmation)
+#   checks:   readiness checks implemented in startup_manager.py (CHECKS registry)
+#   actions:  buttons
+#
+# action fields:
+#   id, label, kind:
+#     process  run a command. long_running: true -> runs until stopped (a Stop button appears);
+#              false -> runs once and reports its exit code.
+#     service  call a std_srvs/Trigger service
+#     topic    publish once: msg_type empty | bool | string, data
+#     stop     stop the process of another action (target: action id in the same step)
+#   cmd:       argv list; {name} is replaced by the value of the action argument `name`
+#   args:      inputs shown next to the button: name, label, type (name | int | float | choice), default,
+#              choices (for choice)
+#   confirm:   text of a confirmation dialog before the action runs
+#   once_warning: text shown (with a confirmation) if the action already ran in this session
+#   also_stop: action id (same step) whose process is stopped as well (e.g. the mission on MANUAL)
+#   visible_if: predicate in startup_manager.py (VISIBLE_IF registry); the button is hidden otherwise
+
+steps:
+  - id: bag
+    label: "0 · Bag recording"
+    hint: "Usable at any time. Records all topics except camera images to recordings/<name>_<date>."
+    checks: [bag]
+    actions:
+      - id: start
+        label: "Start bag"
+        kind: process
+        long_running: true
+        cmd: ["ros2", "launch", "config_pkg", "record_bag.launch.py", "bag_name:={bag_name}"]
+        args:
+          - {name: bag_name, label: "name", type: name, default: "test_01"}
+
+  - id: system
+    label: "1 · Start system"
+    hint: "Sensors, control, navigation (without the EKF) and the autonomy stack. Then run the health check."
+    checks: [health]
+    actions:
+      - id: start
+        label: "Start system"
+        kind: process
+        long_running: true
+        cmd: ["ros2", "launch", "config_pkg", "start_system.launch.py", "start_foxglove:=false",
+              "autonomy:=true", "sbl_line_file:={sbl_line_file}"]
+        args:
+          - {name: sbl_line_file, label: "SBL line", type: choice, default: "sbl_line_goldbach.csv",
+             choices: ["sbl_line_goldbach.csv", "sbl_line_goldbach_short.csv"]}
+      - id: health
+        label: "Run health check"
+        kind: service
+        service: /health_check
+
+  - id: gyro_bias
+    label: "2 · Gyro bias"
+    hint: "On land, vehicle completely still for ~5 s. Repeat after every Xsens power cycle."
+    requires: [system]
+    checks: [gyro_bias]
+    actions:
+      - id: trigger
+        label: "Estimate gyro bias"
+        kind: topic
+        topic: /gyro_bias_trigger
+        msg_type: empty
+
+  - id: rtk
+    label: "3 · RTK"
+    hint: "GNSS antenna free; wait for RTK FIXED."
+    requires: [system]
+    checks: [rtk]
+
+  - id: sbl_position
+    label: "4 · SBL topside position"
+    hint: "RTK FIXED, vehicle held over the topside reference. Writes the topside position to the box."
+    requires: [rtk]
+    checks: [sbl_position]
+    actions:
+      - id: run
+        label: "Calibrate position"
+        kind: process
+        long_running: false
+        cmd: ["ros2", "launch", "uwgpsg2_ros2_interface", "sbl_position_calibration.launch.py"]
+
+  - id: dvl
+    label: "5 · DVL (in water)"
+    hint: "Vehicle in the water. On the DVL page: acoustics on, sound speed set from the water temperature."
+    requires: [system]
+    checks: [dvl]
+
+  - id: heading_cal
+    label: "6 · Heading calibration"
+    hint: "Press, then drive straight forward at the surface for 10 s (RTK)."
+    requires: [rtk]
+    checks: [heading_cal]
+    actions:
+      - id: calibrate
+        label: "Calibrate heading"
+        kind: service
+        service: /imu_yaw_correction/calibrate_yaw_offset
+
+  - id: sbl_heading
+    label: "7 · SBL topside heading"
+    hint: "Needs the heading calibration, the DVL and live SBL fixes: drive one straight leg. Or set a known value."
+    requires: [heading_cal, dvl]
+    checks: [sbl_heading]
+    actions:
+      - id: run
+        label: "Calibrate topside heading"
+        kind: process
+        long_running: false
+        cmd: ["ros2", "launch", "uwgpsg2_ros2_interface", "sbl_heading_calibration.launch.py"]
+      - id: set
+        label: "Set heading"
+        kind: process
+        long_running: false
+        cmd: ["ros2", "launch", "uwgpsg2_ros2_interface", "sbl_heading_set.launch.py", "heading:={heading}"]
+        args:
+          - {name: heading, label: "deg", type: float, default: 0.0}
+        confirm: "Write this heading to the topside unit?"
+
+  - id: sbl_check
+    label: "8 · SBL go/no-go"
+    hint: "Verdict every 30 s (4 receivers, ~2 Hz). Change the label for each station."
+    requires: [system]
+    checks: [sbl_check]
+    actions:
+      - id: start
+        label: "Start SBL check"
+        kind: process
+        long_running: true
+        cmd: ["ros2", "launch", "uwgpsg2_ros2_interface", "sbl_quick_check.launch.py", "label:={label}"]
+        args:
+          - {name: label, label: "label", type: name, default: "station1_top"}
+
+  - id: ekf
+    label: "9 · EKF"
+    hint: "In the water, at the surface with RTK. Start once per session (a restart moves the datum)."
+    requires: [rtk, dvl]
+    checks: [ekf]
+    actions:
+      - id: start
+        label: "Start EKF"
+        kind: process
+        long_running: true
+        cmd: ["ros2", "launch", "ekf_localization_pkg", "ekf_localization.launch.py"]
+        once_warning: "The EKF already ran in this session. A restart sets a new datum (waypoints move). Start again?"
+
+  - id: extnav
+    label: "10 · Heading check + external nav"
+    hint: "Drive straight legs at the surface; heading_check compares the heading with the RTK course."
+    requires: [ekf]
+    checks: [extnav]
+    actions:
+      - id: reboot
+        label: "Reboot Pixhawk"
+        kind: topic
+        topic: /pixhawk/reboot_cmd
+        msg_type: bool
+        data: true
+        visible_if: pixhawk_yaw_latched
+        confirm: "Reboot the Pixhawk? Only while DISARMED (the Pixhawk refuses otherwise)."
+
+  - id: nav2
+    label: "11 · Nav2"
+    hint: "Activate once per session; again only after a pilot intervention."
+    requires: [ekf]
+    checks: [nav2]
+    actions:
+      - id: activate
+        label: "Activate Nav2"
+        kind: process
+        long_running: false
+        cmd: ["ros2", "run", "autonomy_bringup_pkg", "nav2_activate"]
+
+  - id: mission
+    label: "12 · Mission"
+    hint: "Goes to the waypoint and holds there (armed + GUIDED). MANUAL on the joystick takes over."
+    requires: [nav2]
+    checks: [mission]
+    actions:
+      - id: go
+        label: "Go to waypoint"
+        kind: process
+        long_running: true
+        cmd: ["ros2", "run", "autonomy_bringup_pkg", "go_to_waypoint", "--index", "{index}"]
+        args:
+          - {name: index, label: "waypoint", type: choice, default: "1", choices: ["1", "2", "3", "4", "5", "6", "7"]}
+        confirm: "Arm and switch to GUIDED, then go to the waypoint?"
+      - id: manual
+        label: "Stop → MANUAL"
+        kind: topic
+        topic: /pixhawk/mode_cmd
+        msg_type: string
+        data: "MANUAL"
+        also_stop: go

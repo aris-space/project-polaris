@@ -3,6 +3,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -62,6 +63,8 @@ def generate_launch_description():
         )
     )
 
+    # The bridge normally runs from base.launch.py (started by the container); the start-up panel
+    # starts this file with start_foxglove:=false. Started by hand without the base: default true.
     foxglove_node = Node(
         package="foxglove_bridge",
         executable="foxglove_bridge",
@@ -69,16 +72,7 @@ def generate_launch_description():
         parameters=[
             os.path.join(config_pkg_dir, "config", "foxglove.yaml"),
         ],
-    )
-
-    recorder_controller_node = Node(
-        package="config_pkg",
-        executable="recorder_controller",
-        name="recorder_controller_node",
-        parameters=[
-            {"base_output_dir": Logs.ROSBAG_DIR},
-            {"storage_id": "mcap"},
-        ],
+        condition=IfCondition(LaunchConfiguration("start_foxglove")),
     )
 
     recorder_controller_node = Node(
@@ -93,6 +87,14 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
+            DeclareLaunchArgument(
+                "start_foxglove",
+                default_value="true",
+                description=(
+                    "Start the Foxglove bridge. false when the bridge already runs from base.launch.py "
+                    "(the start-up panel passes false)."
+                ),
+            ),
             DeclareLaunchArgument(
                 "autonomy",
                 default_value="false",

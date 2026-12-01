@@ -21,6 +21,10 @@ Both can be changed while running:
     ros2 param set /sbl_quick_check label station1_top
     ros2 param set /sbl_quick_check reference station1_top
 
+Verdict topic (for the start-up checklist): ~/verdict (std_msgs/String JSON, latched), one message per
+window: {"time_s", "label", "verdict": OK|DEGRADED|BAD, "reasons", "compare": comparable|clearly worse|null,
+"n_pings", "ping_rate_hz", "stats"}.
+
 Run:
     ros2 launch uwgpsg2_ros2_interface sbl_quick_check.launch.py label:=station1_top
     ros2 launch uwgpsg2_ros2_interface sbl_quick_check.launch.py label:=float1_under reference:=station1_top
@@ -34,7 +38,14 @@ import time
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import (
+    QoSDurabilityPolicy,
+    QoSHistoryPolicy,
+    QoSProfile,
+    QoSReliabilityPolicy,
+    qos_profile_sensor_data,
+)
+from std_msgs.msg import String
 
 from geographic_msgs.msg import GeoPointStamped
 from sensor_msgs.msg import NavSatFix
@@ -81,6 +92,9 @@ class SblQuickCheck(Node):
             self.create_subscription(UBXNavPVT, self.pvt_topic, self._on_pvt, qos_profile_sensor_data)
         else:
             self.get_logger().warn("ublox_ubx_msgs not available: RTK fix quality is not checked")
+        self._verdict_pub = self.create_publisher(String, "~/verdict", QoSProfile(
+            reliability=QoSReliabilityPolicy.RELIABLE, history=QoSHistoryPolicy.KEEP_LAST, depth=1,
+            durability=QoSDurabilityPolicy.TRANSIENT_LOCAL))
         self.create_timer(self.window_s, self._report)
         os.makedirs(self.out_dir, exist_ok=True)
         print(f"\n=== SBL quick check === window {self.window_s:.0f} s, reports -> {self.out_dir}\n", flush=True)
@@ -143,6 +157,10 @@ class SblQuickCheck(Node):
         if not self._sbl_subscribed and not self._try_subscribe_sbl():
             print(time.strftime("%H:%M:%S ") + "no topic of type custom_msgs/msg/SblRaw on the graph yet "
                   "(is the Waterlinked driver running with publish_sbl_raw, same ROS_DOMAIN_ID?)", flush=True)
+            self._verdict_pub.publish(String(data=json.dumps({
+                "time_s": round(time.time(), 3), "label": str(self.get_parameter("label").value),
+                "verdict": "BAD", "reasons": ["no topic of type custom_msgs/msg/SblRaw (SBL driver running?)"],
+                "compare": None, "reference": None, "n_pings": 0, "ping_rate_hz": 0.0, "stats": None})))
             return
         t0 = time.monotonic() - self.window_s
         self._pings = [x for x in self._pings if x["t"] >= t0]
@@ -159,6 +177,13 @@ class SblQuickCheck(Node):
             except (OSError, ValueError):
                 print(f"  (reference '{ref_label}' not found at {path})", flush=True)
         print(time.strftime("%H:%M:%S ") + qm.format_report(stats, label, ref, ref_label) + "\n", flush=True)
+        level, reasons = qm.sanity_verdict(stats)
+        compare = qm.compare_verdict(stats, ref)[0] if ref is not None else None
+        self._verdict_pub.publish(String(data=json.dumps({
+            "time_s": round(time.time(), 3), "label": label, "verdict": level, "reasons": reasons,
+            "compare": compare, "reference": ref_label or None, "n_pings": stats.get("n_pings"),
+            "ping_rate_hz": stats.get("ping_rate_hz"), "stats": stats,
+        }, default=str)))
 
         if stats["n_pings"] > 0:
             if label:

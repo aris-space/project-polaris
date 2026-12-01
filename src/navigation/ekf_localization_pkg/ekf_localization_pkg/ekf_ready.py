@@ -10,6 +10,9 @@ Tells you whether it is safe to activate Nav2 and switch to GUIDED:
                and GUIDED is refused with "requires position" -> reboot Pixhawk disarmed)
   advisory     heading calibrated, heading_check error, GNSS gate state
 
+The checks live in EkfReadiness, which attaches its subscriptions to any node, so the start-up
+manager (config_pkg/startup_manager) shows exactly the same NAV2 / GUIDED READY as this tool.
+
 Usage:
   ros2 run ekf_localization_pkg ekf_ready            # check once (~3 s), exit 0 if NAV2 READY
   ros2 run ekf_localization_pkg ekf_ready --wait     # block until NAV2 READY (timeout 300 s)
@@ -39,13 +42,15 @@ LATCHED = QoSProfile(depth=1, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
                      reliability=QoSReliabilityPolicy.RELIABLE)
 
 
-class EkfReady(Node):
-    def __init__(self) -> None:
-        super().__init__("ekf_ready")
+class EkfReadiness:
+    """NAV2 / GUIDED readiness checks, attached to an existing node (subscriptions + TF listener)."""
+
+    def __init__(self, node: Node) -> None:
+        self.node = node
         self.t = {}       # topic -> monotonic time of last message
         self.v = {}       # topic -> last value
         self.tf_buffer = Buffer()
-        self.tf_listener = TransformListener(self.tf_buffer, self)
+        self.tf_listener = TransformListener(self.tf_buffer, node)
 
         def stamp(name, keep=None):
             def cb(msg):
@@ -54,19 +59,18 @@ class EkfReady(Node):
             return cb
 
         sd = qos_profile_sensor_data
-        self.create_subscription(Odometry, "/odometry/filtered/local", stamp("local"), sd)
-        self.create_subscription(Odometry, "/odometry/filtered/global", stamp("global"), sd)
-        self.create_subscription(NavSatFix, "/gnss_datum", stamp("datum"), LATCHED)
-        self.create_subscription(String, "/imu_yaw_correction/calibration_result",
-                                 stamp("cal", lambda m: json.loads(m.data)), LATCHED)
-        self.create_subscription(Float64, "/imu_yaw_correction/yaw_offset_deg",
-                                 stamp("offset", lambda m: m.data), LATCHED)
-        self.create_subscription(Float64, "/heading_check/error_deg",
-                                 stamp("hc", lambda m: m.data), LATCHED)
-        self.create_subscription(String, "/gnss_datum_watchdog/gnss_gate",
-                                 stamp("gate", lambda m: json.loads(m.data)), LATCHED)
-        self.create_subscription(String, "/mavlink_bridge/extnav_status",
-                                 stamp("extnav", lambda m: json.loads(m.data)), LATCHED)
+        sub = node.create_subscription
+        sub(Odometry, "/odometry/filtered/local", stamp("local"), sd)
+        sub(Odometry, "/odometry/filtered/global", stamp("global"), sd)
+        sub(NavSatFix, "/gnss_datum", stamp("datum"), LATCHED)
+        sub(String, "/imu_yaw_correction/calibration_result",
+            stamp("cal", lambda m: json.loads(m.data)), LATCHED)
+        sub(Float64, "/imu_yaw_correction/yaw_offset_deg", stamp("offset", lambda m: m.data), LATCHED)
+        sub(Float64, "/heading_check/error_deg", stamp("hc", lambda m: m.data), LATCHED)
+        sub(String, "/gnss_datum_watchdog/gnss_gate",
+            stamp("gate", lambda m: json.loads(m.data)), LATCHED)
+        sub(String, "/mavlink_bridge/extnav_status",
+            stamp("extnav", lambda m: json.loads(m.data)), LATCHED)
 
     def fresh(self, name, max_age=1.0) -> bool:
         return name in self.t and time.monotonic() - self.t[name] < max_age
@@ -77,13 +81,12 @@ class EkfReady(Node):
         except Exception:
             return False
 
-    def evaluate(self):
-        """Return (nav2_ready, guided_ready, lines)."""
-        lines = []
+    def evaluate_rows(self):
+        """Return (nav2_ready, guided_ready, rows); row = dict(ok=True/False/None(=warn), label, detail)."""
+        rows = []
 
         def row(ok, label, detail=""):
-            mark = {True: "OK  ", False: "FAIL", None: "WARN"}[ok]
-            lines.append(f"  [{mark}] {label}{(' — ' + detail) if detail else ''}")
+            rows.append({"ok": ok, "label": label, "detail": detail})
             return ok
 
         local = row(self.fresh("local"), "local EKF publishing (/odometry/filtered/local)",
@@ -129,14 +132,35 @@ class EkfReady(Node):
                 f"last result '{st}', yaw_offset_deg={off}")
         hc = self.v.get("hc")
         if hc is None:
-            row(None, "heading_check", "not running (ros2 run ekf_localization_pkg heading_check)")
+            row(None, "heading_check", "no value yet (needs a straight surface leg with RTK; "
+                "started by sensors.launch.py)")
         else:
             row(abs(hc) <= 5.0 or None, "heading_check error", f"{hc:+.1f} deg (want |e| <= 5)")
         gate = self.v.get("gate")
         if gate is not None:
             row(True if gate.get("gate_open") else None, "GNSS gate",
                 "open" if gate.get("gate_open") else f"closed ({gate.get('last_reason')})")
+        return nav2, guided, rows
+
+    def evaluate(self):
+        """Return (nav2_ready, guided_ready, printable lines)."""
+        nav2, guided, rows = self.evaluate_rows()
+        lines = []
+        for r in rows:
+            mark = {True: "OK  ", False: "FAIL", None: "WARN"}[r["ok"]]
+            lines.append(f"  [{mark}] {r['label']}{(' — ' + r['detail']) if r['detail'] else ''}")
         return nav2, guided, lines
+
+
+class EkfReady(Node):
+    """Stand-alone node for the CLI."""
+
+    def __init__(self) -> None:
+        super().__init__("ekf_ready")
+        self.readiness = EkfReadiness(self)
+
+    def evaluate(self):
+        return self.readiness.evaluate()
 
 
 def main(args=None) -> None:

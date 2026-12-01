@@ -57,6 +57,10 @@ from std_srvs.srv import Trigger
 from mavros_msgs.msg import State
 from ublox_ubx_msgs.msg import UBXNavHPPosLLH
 from custom_msgs.msg import Distance
+try:  # DVL message package (built with the DVL driver); without it the DVL row is skipped
+    from marine_acoustic_msgs.msg import Dvl
+except ImportError:  # pragma: no cover
+    Dvl = None
 from rcl_interfaces.srv import SetParameters
 from rcl_interfaces.msg import Parameter, ParameterValue, ParameterType
 
@@ -97,6 +101,8 @@ ICE_MEASUREMENT_TOPIC = "/ping_sonar/distance"
 #   kind = "rate_band"  -> threshold is (lo, hi) tuple in Hz
 #   kind = "received"   -> threshold ignored, just need >=1 msg
 #   kind = "h_acc"      -> threshold is max raw h_acc value
+#   kind = "min_rate_in_water" -> like min_rate, but too few messages is only a WARN: the
+#                          sensor reports nothing out of the water (e.g. DVL acoustics off)
 TOPIC_CHECKS: List[Tuple[str, str, Any, str, Any]] = [
     ("IMU", "/imu/data", Imu, "min_rate", 50.0),
     ("Pixhawk heartbeat", "/pixhawk/heartbeat", State, "rate_band", (0.5, 2.0)),
@@ -109,6 +115,8 @@ TOPIC_CHECKS: List[Tuple[str, str, Any, str, Any]] = [
         10.0,
     ),
     ("SBL waterlinked", "/waterlinked_ugps/navsatfix", NavSatFix, "min_rate", 1.0),
+    # DVL velocity reports (~4-10 Hz in water); none in air (acoustics off) -> WARN only.
+    *([("DVL", "/sensors/dvl/velocity", Dvl, "min_rate_in_water", 2.0)] if Dvl is not None else []),
     # ("Ultrasonic front", "/front/ultrasonic/distance", Float32, "min_rate", 5.0),
     ("Ultrasonic top", "/top/ultrasonic/distance", Float32, "min_rate", 5.0),
     ("Camera front info", "/front/camera/camera_info", CameraInfo, "received", None),
@@ -379,6 +387,12 @@ def evaluate(mon: TopicMonitor, window_sec: float) -> Tuple[str, str]:
         if rate >= thr:
             return "OK", f"{rate:5.1f} Hz   (min {thr:g})"
         return "FAIL", f"{rate:5.1f} Hz   (min {thr:g})"
+
+    if mon.check_kind == "min_rate_in_water":
+        thr = mon.threshold
+        if rate >= thr:
+            return "OK", f"{rate:5.1f} Hz   (min {thr:g})"
+        return "WARN", (f"{rate:5.1f} Hz   (min {thr:g} in water; none in air / acoustics off)")
 
     if mon.check_kind == "rate_band":
         lo, hi = mon.threshold
