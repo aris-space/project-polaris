@@ -41,6 +41,7 @@ import rclpy
 from ament_index_python.packages import get_package_share_directory
 from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import PoseWithCovarianceStamped
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import (
     QoSDurabilityPolicy,
@@ -51,6 +52,9 @@ from rclpy.qos import (
 )
 from std_msgs.msg import Bool, Empty, String
 from std_srvs.srv import Trigger
+from rcl_interfaces.msg import Parameter as ParameterMsg
+from rcl_interfaces.msg import ParameterType, ParameterValue
+from rcl_interfaces.srv import SetParameters
 
 from config_pkg.constants import Logs
 
@@ -107,6 +111,10 @@ def validate_arg(spec: dict, raw) -> str:
     """Validate one action argument; return its string form or raise ValueError."""
     kind = spec.get("type", "name")
     s = str(raw).strip()
+    if kind == "name_or_empty":
+        if s and not NAME_RE.match(s):
+            raise ValueError(f"{spec['name']}: letters, digits, _ . - only (got '{s}')")
+        return s
     if kind == "name":
         if not NAME_RE.match(s):
             raise ValueError(f"{spec['name']}: letters, digits, _ . - only (got '{s}')")
@@ -381,6 +389,11 @@ class StartupManager(Node):
             self._stop(step["id"], action["target"])
         elif kind == "service":
             self._call_trigger(key, action["service"])
+        elif kind == "param":
+            values = {spec["name"]: validate_arg(spec, args.get(spec["name"], spec.get("default")))
+                      for spec in action.get("args", [])}
+            params = {name: str(tmpl).format(**values) for name, tmpl in action["params"].items()}
+            self._set_params(key, action["node"], params)
         elif kind == "topic":
             if action.get("also_stop"):
                 threading.Thread(target=self._stop, args=(step["id"], action["also_stop"]),
@@ -429,6 +442,37 @@ class StartupManager(Node):
         if pub is None:
             pub = self.topic_pubs[topic] = self.create_publisher(mtype, topic, 10)
         return pub
+
+    def _set_params(self, key, node_name, params: dict):
+        """Set string parameters of a running node (like `ros2 param set`)."""
+        service = node_name.rstrip("/") + "/set_parameters"
+        client = self.svc_clients.get(service)
+        if client is None:
+            client = self.svc_clients[service] = self.create_client(SetParameters, service)
+        if not client.service_is_ready():
+            raise RuntimeError(f"{node_name} not running (no {service})")
+        req = SetParameters.Request()
+        req.parameters = [ParameterMsg(name=n, value=ParameterValue(type=ParameterType.PARAMETER_STRING,
+                                                                    string_value=v))
+                          for n, v in params.items()]
+        self.ran.add(key)
+        self.last[key] = {"status": "running", "message": f"setting {params} …", "time_s": time.time(),
+                          "exit_code": None}
+        fut = client.call_async(req)
+
+        def done(f):
+            try:
+                results = f.result().results
+                bad = [r.reason for r in results if not r.successful]
+                self.last[key] = {"status": "failed" if bad else "ok",
+                                  "message": "; ".join(bad) if bad else
+                                  ", ".join(f"{k}={v or '(none)'}" for k, v in params.items()),
+                                  "time_s": time.time(), "exit_code": None}
+            except Exception as exc:  # noqa: BLE001
+                self.last[key] = {"status": "failed", "message": str(exc), "time_s": time.time(),
+                                  "exit_code": None}
+            self._publish_state()
+        fut.add_done_callback(done)
 
     def _publish_topic(self, action):
         kind = action.get("msg_type", "empty")
@@ -721,7 +765,7 @@ def main(args=None) -> None:
     node = StartupManager()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):  # Ctrl+C / SIGINT from the launch
         pass
     finally:
         node.shutdown()

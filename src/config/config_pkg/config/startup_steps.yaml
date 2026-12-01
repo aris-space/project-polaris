@@ -17,8 +17,10 @@
 #     service  call a std_srvs/Trigger service
 #     topic    publish once: msg_type empty | bool | string, data
 #     stop     stop the process of another action (target: action id in the same step)
+#     param    set string parameters of a running node (node; params: {name: template}), like
+#              ros2 param set
 #   cmd:       argv list; {name} is replaced by the value of the action argument `name`
-#   args:      inputs shown next to the button: name, label, type (name | int | float | choice), default,
+#   args:      inputs shown next to the button: name, label, type (name | name_or_empty | int | float | choice), default,
 #              choices (for choice)
 #   confirm:   text of a confirmation dialog before the action runs
 #   once_warning: text shown (with a confirmation) if the action already ran in this session
@@ -127,7 +129,7 @@ steps:
 
   - id: sbl_check
     label: "8 · SBL go/no-go"
-    hint: "Verdict every 30 s (4 receivers, ~2 Hz). Change the label for each station."
+    hint: "Verdict every 30 s (4 receivers, ~2 Hz). Label = what is checked now (station / mount); each 30 s window is saved under it. Reference = an earlier label to compare with (optional)."
     requires: [system]
     checks: [sbl_check]
     actions:
@@ -135,9 +137,19 @@ steps:
         label: "Start SBL check"
         kind: process
         long_running: true
-        cmd: ["ros2", "launch", "uwgpsg2_ros2_interface", "sbl_quick_check.launch.py", "label:={label}"]
+        cmd: ["ros2", "launch", "uwgpsg2_ros2_interface", "sbl_quick_check.launch.py", "label:={label}",
+              "reference:={reference}"]
         args:
           - {name: label, label: "label", type: name, default: "station1_top"}
+          - {name: reference, label: "reference (optional)", type: name_or_empty, default: ""}
+      - id: set_label
+        label: "Set label"
+        kind: param
+        node: /sbl_quick_check
+        params: {label: "{label}", reference: "{reference}"}
+        args:
+          - {name: label, label: "label", type: name, default: "station2_top"}
+          - {name: reference, label: "reference (optional)", type: name_or_empty, default: ""}
 
   - id: ekf
     label: "9 · EKF"
