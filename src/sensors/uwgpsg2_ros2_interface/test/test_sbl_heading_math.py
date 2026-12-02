@@ -93,6 +93,53 @@ def test_full_pipeline():
     assert _close(corrected, 30.0, 2.0)
 
 
+
+# --- crab correction (2026-12-02) ---------------------------------------------------------------------------
+
+def _q_rpy(roll, pitch, yaw):
+    cr, sr = math.cos(roll / 2), math.sin(roll / 2)
+    cp, sp = math.cos(pitch / 2), math.sin(pitch / 2)
+    cy, sy = math.cos(yaw / 2), math.sin(yaw / 2)
+    return (sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy,
+            cr * cp * sy - sr * sp * cy, cr * cp * cy + sr * sp * sy)
+
+
+# DVL mounting from dvl_a50_pkg launch_dvl.launch.py: base_link -> DVL frame, roll pi, yaw -pi/4, 0.7216 m ahead
+DVL_Q = _q_rpy(math.pi, 0.0, -math.pi / 4)
+DVL_R = (0.7216, -0.000243, -0.075)
+
+
+def test_dvl_mounting_matches_known_formula():
+    """forward = (x - y)/sqrt2, left = -(x + y)/sqrt2 (checked against RTK on earlier bags)."""
+    for vs in ((0.3, -0.1, 0.02), (-0.2, 0.25, 0.0), (0.0, 0.4, -0.1)):
+        fwd, left = m.dvl_body_velocity(vs, DVL_Q, DVL_R, 0.0)
+        assert abs(fwd - (vs[0] - vs[1]) / math.sqrt(2)) < 1e-12
+        assert abs(left + (vs[0] + vs[1]) / math.sqrt(2)) < 1e-12
+
+
+def test_dvl_lever_arm_sway_removed():
+    # vehicle turning on the spot at 0.2 rad/s: the DVL 0.72 m ahead moves sideways, the body does not
+    w = 0.2
+    v_dvl_base = (-w * DVL_R[1], w * DVL_R[0], 0.0)            # w x r
+    # express in the sensor frame (inverse rotation = conjugate quaternion)
+    qx, qy, qz, qw = DVL_Q
+    v_sensor = m.rotate_vec((-qx, -qy, -qz, qw), v_dvl_base)
+    fwd, left = m.dvl_body_velocity(v_sensor, DVL_Q, DVL_R, w)
+    assert abs(fwd) < 1e-9 and abs(left) < 1e-9
+
+
+def test_crab_and_course():
+    # heading North, drifting left (west) at 0.05 m/s while 0.5 m/s forward -> course slightly west of North
+    crab = m.crab_ccw_deg(0.5, 0.05)
+    assert abs(crab - math.degrees(math.atan2(0.05, 0.5))) < 1e-12 and crab > 0
+    course = m.course_from_heading(0.0, crab)
+    assert abs(m.norm180(course) + crab) < 1e-9
+    # heading 90 (East), drifting right -> course > 90
+    assert m.course_from_heading(90.0, m.crab_ccw_deg(0.4, -0.04)) > 90.0
+    # no drift -> course = heading
+    assert m.course_from_heading(123.4, m.crab_ccw_deg(0.4, 0.0)) == 123.4
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in fns:

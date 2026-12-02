@@ -9,6 +9,11 @@ sbl_heading_calibration:
     sbl_filtered_topic: '/waterlinked_ugps/locator_position_relative_wrt_topside' # filtered SBL x,y (topside body frame)
     sbl_quality_topic: '/waterlinked_ugps/locator_acoustic_quality'              # vector.x=std[m], vector.y=valid
     dvl_odom_topic: '/sensors/dvl/odometry'                                      # dead-reckoning for distance
+    dvl_velocity_topic: '/sensors/dvl/velocity'   # bottom-lock velocity (sensor frame) for the crab angle
+    crab_correction: true      # true course = IMU heading - crab (DVL), as in imu_yaw_correction
+    crab_min_speed_mps: 0.05
+    crab_max_deg: 20.0         # larger crab -> leg rejected (drive straight forward)
+    crab_min_samples: 5
     imu_yaw_correction_node: '/imu_yaw_correction'                              # queried for yaw_offset_deg
 
     # Collection window
