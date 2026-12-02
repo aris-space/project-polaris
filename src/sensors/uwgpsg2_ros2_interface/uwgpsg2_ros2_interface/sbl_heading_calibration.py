@@ -11,7 +11,7 @@ the GNSS-calibrated IMU as the heading truth:
   2. Drive ONE straight forward leg. Collect gated SBL filtered (x,y) + IMU yaw until >= min_distance_m
      driven (DVL dead-reckoning) or collect_timeout_s.
   3. Fit the SBL course (PCA / total-least-squares over the topside-body-frame points).
-  4. True course = IMU heading (ENU -> compass) + crab: the SBL track is the course over ground, so
+  4. True course = IMU heading (ENU -> compass) - crab (crab CCW positive): the SBL track is the course over ground, so
      sideways drift would enter 1:1 (the October tests had +3 deg). crab = atan2(v_left, v_forward) of the
      mean DVL bottom-lock velocity over the same leg, rotated into base_link with the static TF and the
      lever-arm sway removed (same correction as imu_yaw_correction / heading_check; the local EKF is not
