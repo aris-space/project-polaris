@@ -12,10 +12,23 @@ in the sensor body frame, which is unaffected by a rotation of the world
 frame's yaw reference.
 
 Service ~/calibrate_yaw_offset (std_srvs/Trigger) triggers a GNSS-based
-calibration. After the service call returns, drive the AUV forward in a
-straight line for yaw_calibration_duration_s seconds.
+calibration (manual only; nothing calls it automatically). Reference heading
+(parameter heading_source):
 
-Heading sources, in priority order:
+  dual_antenna  Vehicle heading from the two GNSS antennas (/gnss/heading,
+                custom_msgs/GnssHeading, node dual_gnss_heading: both receivers
+                RTK FIXED, antenna distance checked against the frames). Keep the
+                vehicle still (or straight) at the surface for the window. It is a
+                heading, not a course, so no crab correction.
+  course        The previous method: drive forward in a straight line for the
+                window; course over ground (below) minus the crab angle.
+  auto          (default) dual_antenna if /gnss/heading is valid and fresh at the
+                button press, otherwise course; the result says which and why.
+
+Everything after the reference (offset formula, status, records) is the same
+for both sources: yaw_offset_deg = reference - circular_avg(raw IMU yaw).
+
+Course sources, in priority order:
   1. UBX-NAV-PVT head_mot (Doppler course over ground), gated by head_acc.
      This is the receiver's own COG estimate, computed from carrier-phase
      Doppler — much lower noise than differentiating two position fixes.
@@ -50,6 +63,12 @@ crab_correction             Subtract the DVL crab angle from the bearing (defaul
 odom_topic                  Body-frame velocity source (default /odometry/filtered/local)
 crab_min_speed_mps          Min mean body speed to trust the crab angle (default 0.05)
 crab_max_deg                Larger crab angles are not applied, status warn_crab (default 20)
+heading_source              auto | dual_antenna | course (default auto)
+dual_heading_topic          Default /gnss/heading
+dual_heading_sigma_max_deg  Max 1-sigma of one dual-antenna epoch (default 3.0; per epoch
+                            sigma ~ 1.1 deg / antenna spacing in m)
+dual_heading_min_samples    Min accepted epochs in the window (default 10 of ~20 at 2 Hz)
+dual_heading_max_age_s      "Fresh" for auto / the pre-check (default 2.0)
 calibration_event_topic     Stamped, latched record of the offset in use (custom_msgs/CalibrationEvent,
                             default /calibration/imu_yaw_offset). Published at node start (status
                             "startup": a restart resets the offset!), after every applied calibration
@@ -83,6 +102,11 @@ from ekf_localization_pkg.calibration_event import (
     create_calibration_publisher,
     make_calibration_event,
 )
+
+try:
+    from custom_msgs.msg import GnssHeading as _GnssHeading
+except ImportError:
+    _GnssHeading = None
 
 try:
     from ublox_ubx_msgs.msg import UBXNavPVT as _UBXNavPVT
@@ -167,6 +191,11 @@ class ImuYawCorrection(Node):
         self.declare_parameter("crab_min_speed_mps", 0.05)
         self.declare_parameter("crab_max_deg", 20.0)
         self.declare_parameter("calibration_event_topic", "/calibration/imu_yaw_offset")
+        self.declare_parameter("heading_source", "auto")
+        self.declare_parameter("dual_heading_topic", "/gnss/heading")
+        self.declare_parameter("dual_heading_sigma_max_deg", 3.0)
+        self.declare_parameter("dual_heading_min_samples", 10)
+        self.declare_parameter("dual_heading_max_age_s", 2.0)
 
         input_topic: str = self.get_parameter("input_topic").value
         output_topic: str = self.get_parameter("output_topic").value
@@ -216,6 +245,13 @@ class ImuYawCorrection(Node):
         self._cal_first_stamp = None  # IMU header stamp of the first / last yaw sample in the window
         self._cal_last_stamp = None
         self._cal_timer = None
+        # Dual-antenna reference: latest /gnss/heading (+ node-clock receive time) and the window's samples.
+        self._latest_dual = None
+        self._latest_dual_rx = None
+        self._cal_mode = "course"  # "dual_antenna" | "course" for the running window
+        self._cal_dual_unavailable = None  # auto -> course: why the dual heading was not used
+        self._cal_dual_samples: list[tuple[float, float, float]] = []  # (yaw_enu_rad, sigma_deg, baseline_m)
+        self._cal_dual_rejected: dict[str, int] = {}
 
         # I/O.
         # Publisher: RELIABLE so downstream consumers (local EKF, anything
@@ -256,6 +292,14 @@ class ImuYawCorrection(Node):
                 "ublox_ubx_msgs not available — head_mot path disabled, only "
                 "two-fix bearing fallback will be used in calibration."
             )
+
+        if _GnssHeading is not None:
+            self.create_subscription(
+                _GnssHeading, str(self.get_parameter("dual_heading_topic").value),
+                self._on_dual_heading, 10,
+            )
+        else:
+            self.get_logger().warn("custom_msgs/GnssHeading not available - dual-antenna reference disabled")
 
         self.add_on_set_parameters_callback(self._on_param_change)
         self.create_service(Trigger, "~/calibrate_yaw_offset", self._on_calibrate_request)
@@ -374,6 +418,34 @@ class ImuYawCorrection(Node):
         yaw_enu = _head_mot_to_enu_rad(head_mot_raw)
         self._cal_head_mot_samples.append((yaw_enu, head_acc_deg))
 
+    def _on_dual_heading(self, msg) -> None:
+        self._latest_dual = msg
+        self._latest_dual_rx = self.get_clock().now()
+        if not self._cal_active or self._cal_mode != "dual_antenna":
+            return
+        max_sigma = float(self.get_parameter("dual_heading_sigma_max_deg").value)
+        if not msg.valid:
+            reason = msg.reason or "invalid"
+        elif not math.isfinite(msg.sigma_deg) or msg.sigma_deg > max_sigma:
+            reason = f"sigma > {max_sigma:.1f} deg"
+        else:
+            self._cal_dual_samples.append((float(msg.yaw_enu_rad), float(msg.sigma_deg), float(msg.baseline_m)))
+            return
+        self._cal_dual_rejected[reason] = self._cal_dual_rejected.get(reason, 0) + 1
+
+    def _dual_unavailable_reason(self):
+        """None if a fresh, valid dual-antenna heading is available, else why not."""
+        if _GnssHeading is None:
+            return "custom_msgs/GnssHeading not available"
+        if self._latest_dual is None:
+            return "no /gnss/heading received (dual_gnss_heading not running?)"
+        age = (self.get_clock().now() - self._latest_dual_rx).nanoseconds * 1e-9
+        if age > float(self.get_parameter("dual_heading_max_age_s").value):
+            return f"/gnss/heading is {age:.1f} s old"
+        if not self._latest_dual.valid:
+            return self._latest_dual.reason or "/gnss/heading not valid"
+        return None
+
     # ------------------------------------------------------------------
     # Calibration
 
@@ -387,9 +459,25 @@ class ImuYawCorrection(Node):
             response.success = False
             response.message = "No /imu/data received yet"
             return response
-        if self._latest_fix is None:
+
+        source = str(self.get_parameter("heading_source").value).strip().lower()
+        if source not in ("auto", "dual_antenna", "course"):
+            response.success = False
+            response.message = f"heading_source must be auto, dual_antenna or course (is {source!r})"
+            return response
+        dual_reason = self._dual_unavailable_reason() if source != "course" else "heading_source = course"
+        if source == "dual_antenna" and dual_reason is not None:
+            self._abort(f"dual-antenna heading not available: {dual_reason}", heading_source="dual_antenna")
+            response.success = False
+            response.message = f"Dual-antenna heading not available: {dual_reason}"
+            return response
+        self._cal_mode = "dual_antenna" if dual_reason is None else "course"
+        self._cal_dual_unavailable = None if self._cal_mode == "dual_antenna" else dual_reason
+        if self._cal_mode == "course" and self._latest_fix is None:
             response.success = False
             response.message = "No /fix received yet (will need it for two-fix fallback)"
+            if source == "auto":
+                response.message += f"; dual-antenna heading not available: {dual_reason}"
             return response
 
         self._cal_active = True
@@ -399,20 +487,31 @@ class ImuYawCorrection(Node):
         self._cal_head_mot_samples = []
         self._cal_head_mot_rejected = []
         self._cal_vel_samples = []
+        self._cal_dual_samples = []
+        self._cal_dual_rejected = {}
         self._cal_first_stamp = None
         self._cal_last_stamp = None
         self._cal_timer = self.create_timer(0.1, self._on_calibration_tick)
-        self._publish_result(status="running", duration_s=duration)
+        self._publish_result(status="running", duration_s=duration, heading_source=self._cal_mode,
+                             dual_unavailable_reason=self._cal_dual_unavailable)
 
         # success=True only means the window STARTED. The outcome (ok / warn / aborted)
         # arrives after the window on ~/calibration_result.
         response.success = True
-        response.message = (
-            f"Yaw calibration STARTED (not finished) — drive forward in a straight line for "
-            f"{duration:.0f} s. Heading source: "
-            f"{'head_mot (preferred)' if self._ubx_enabled else 'two-fix only (head_mot disabled)'}. "
-            f"Result: ros2 topic echo /imu_yaw_correction/calibration_result"
-        )
+        if self._cal_mode == "dual_antenna":
+            response.message = (
+                f"Yaw calibration STARTED (not finished) — dual-antenna heading: keep the vehicle still "
+                f"(or straight) at the surface for {duration:.0f} s. "
+                f"Result: ros2 topic echo /imu_yaw_correction/calibration_result"
+            )
+        else:
+            response.message = (
+                f"Yaw calibration STARTED (not finished) — drive forward in a straight line for "
+                f"{duration:.0f} s. Heading source: "
+                f"{'head_mot (preferred)' if self._ubx_enabled else 'two-fix only (head_mot disabled)'}"
+                + (f" (dual-antenna heading not used: {dual_reason})" if source == "auto" else "")
+                + ". Result: ros2 topic echo /imu_yaw_correction/calibration_result"
+            )
         self.get_logger().info(response.message)
         return response
 
@@ -442,75 +541,13 @@ class ImuYawCorrection(Node):
             self._abort("no IMU yaw samples")
             return
 
-        # head_mot bookkeeping for the result (why samples were or were not used).
-        n_acc = len(self._cal_head_mot_samples)
-        n_rej = len(self._cal_head_mot_rejected)
-        rej_sorted = sorted(self._cal_head_mot_rejected)
-        rej_median = rej_sorted[n_rej // 2] if n_rej else None
-        hm_info = dict(
-            head_mot_accepted=n_acc,
-            head_mot_rejected=n_rej,
-            head_mot_rejected_median_acc_deg=None if rej_median is None else round(rej_median, 1),
-            head_acc_max_deg=float(self.get_parameter("head_acc_max_deg").value),
-        )
-
-        # Pick heading source.
-        min_head_mot = int(self.get_parameter("head_mot_min_samples").value)
-        bearing_rad = None
-        source_str = ""
-        distance = None
-        if n_acc >= min_head_mot:
-            sx = sum(math.sin(b) for b, _ in self._cal_head_mot_samples)
-            cx = sum(math.cos(b) for b, _ in self._cal_head_mot_samples)
-            bearing_rad = math.atan2(sx, cx)
-            avg_acc = sum(a for _, a in self._cal_head_mot_samples) / n_acc
-            source_str = f"head_mot (N={n_acc}, avg head_acc={avg_acc:.2f}°)"
+        if self._cal_mode == "dual_antenna":
+            ref = self._reference_dual()
         else:
-            # Two-fix fallback.
-            if self._cal_start_fix is None or self._latest_fix is None:
-                self._abort(
-                    f"head_mot insufficient ({n_acc} accepted, need {min_head_mot}) "
-                    "and no fixes for fallback", **hm_info)
-                return
-            distance = _gnss_distance_m(
-                self._cal_start_fix.latitude, self._cal_start_fix.longitude,
-                self._latest_fix.latitude,    self._latest_fix.longitude,
-            )
-            min_dist = float(self.get_parameter("yaw_calibration_min_distance_m").value)
-            if distance < min_dist:
-                self._abort(
-                    f"head_mot insufficient ({n_acc} accepted, need {min_head_mot}) and "
-                    f"two-fix fallback only moved {distance:.2f} m (need >= {min_dist:.2f} m)",
-                    distance_m=round(distance, 2), **hm_info)
-                return
-            bearing_rad = _gnss_bearing_enu_rad(
-                self._cal_start_fix.latitude, self._cal_start_fix.longitude,
-                self._latest_fix.latitude,    self._latest_fix.longitude,
-            )
-            source_str = f"two-fix bearing (distance={distance:.2f} m)"
-
-        # Crab correction: bearing is the course over ground; heading = course - crab.
-        crab_deg = None
-        crab_info = "crab correction off"
-        crab_ok = True
-        if bool(self.get_parameter("crab_correction").value):
-            n_v = len(self._cal_vel_samples)
-            if n_v >= 5:
-                vx = sum(v[0] for v in self._cal_vel_samples) / n_v
-                vy = sum(v[1] for v in self._cal_vel_samples) / n_v
-                if math.hypot(vx, vy) >= float(self.get_parameter("crab_min_speed_mps").value):
-                    crab_deg = math.degrees(math.atan2(vy, vx))
-                    if abs(crab_deg) <= float(self.get_parameter("crab_max_deg").value):
-                        bearing_rad -= math.radians(crab_deg)
-                        crab_info = f"crab {crab_deg:+.1f}° subtracted (body v {vx:+.2f},{vy:+.2f} m/s)"
-                    else:
-                        crab_ok = False
-                        crab_info = (f"crab {crab_deg:+.1f}° NOT applied (> crab_max_deg; "
-                                     "drive straight forward)")
-                else:
-                    crab_info = f"crab not applied (body speed {math.hypot(vx, vy):.2f} m/s too low)"
-            else:
-                crab_info = "crab not applied (no local EKF odometry during the window)"
+            ref = self._reference_course()
+        if ref is None:
+            return  # aborted inside, offset unchanged
+        bearing_rad, source_str, distance, crab_deg, crab_info, crab_ok, src_info = ref
 
         # Circular average of IMU yaw across the window, plus its spread: a large spread
         # means the vehicle turned while calibrating (bearing and heading not comparable).
@@ -543,6 +580,8 @@ class ImuYawCorrection(Node):
         self._publish_result(
             status=status,
             source=source_str,
+            heading_source=self._cal_mode,
+            dual_unavailable_reason=self._cal_dual_unavailable,
             gnss_bearing_enu_deg=round(math.degrees(bearing_rad), 2),
             avg_imu_yaw_deg=round(math.degrees(avg_yaw_rad), 2),
             imu_yaw_spread_deg=round(spread_deg, 1),
@@ -551,7 +590,7 @@ class ImuYawCorrection(Node):
             distance_m=None if distance is None else round(distance, 2),
             crab_deg=None if crab_deg is None else round(crab_deg, 1),
             crab_info=crab_info,
-            **hm_info,
+            **src_info,
         )
         # Stamped record (time + value): window = IMU stamps of the first and last yaw sample.
         self._publish_event(
@@ -562,7 +601,9 @@ class ImuYawCorrection(Node):
                 n_imu_samples=len(self._cal_yaw_samples),
                 imu_yaw_spread_deg=round(spread_deg, 1),
                 source=source_str,
+                heading_source=self._cal_mode,
                 crab_deg=None if crab_deg is None else round(crab_deg, 1),
+                **{k: v for k, v in src_info.items() if k in ("n_heading", "heading_sigma_deg", "baseline_m")},
             ),
         )
         text = (
@@ -577,6 +618,109 @@ class ImuYawCorrection(Node):
             self.get_logger().info(text)
         else:
             self.get_logger().warn(text)
+
+    def _reference_dual(self):
+        """Reference = circular mean of the dual-antenna vehicle headings in the window (no crab: it is a heading).
+
+        Returns (bearing_rad, source_str, distance, crab_deg, crab_info, crab_ok, info) or None after an abort.
+        """
+        n = len(self._cal_dual_samples)
+        n_min = int(self.get_parameter("dual_heading_min_samples").value)
+        info = dict(
+            n_heading=n,
+            heading_rejected=dict(self._cal_dual_rejected),
+            dual_heading_sigma_max_deg=float(self.get_parameter("dual_heading_sigma_max_deg").value),
+        )
+        if n < n_min:
+            self._abort(f"dual-antenna heading: only {n} valid epochs in the window (need {n_min})",
+                        heading_source="dual_antenna", **info)
+            return None
+        sx = sum(math.sin(y) for y, _, _ in self._cal_dual_samples)
+        cx = sum(math.cos(y) for y, _, _ in self._cal_dual_samples)
+        bearing_rad = math.atan2(sx, cx)
+        sigma = sum(s for _, s, _ in self._cal_dual_samples) / n
+        baseline = sum(b for _, _, b in self._cal_dual_samples) / n
+        info.update(heading_sigma_deg=round(sigma, 2), baseline_m=round(baseline, 3))
+        source_str = f"dual_antenna (N={n}, mean sigma={sigma:.2f}°, baseline={baseline:.3f} m)"
+        crab_info = "crab not applied (dual-antenna heading is a heading, not a course)"
+        return bearing_rad, source_str, None, None, crab_info, True, info
+
+    def _reference_course(self):
+        """Reference = course over ground (head_mot or two-fix bearing) minus the crab angle (previous method).
+
+        Returns (bearing_rad, source_str, distance, crab_deg, crab_info, crab_ok, info) or None after an abort.
+        """
+        # head_mot bookkeeping for the result (why samples were or were not used).
+        n_acc = len(self._cal_head_mot_samples)
+        n_rej = len(self._cal_head_mot_rejected)
+        rej_sorted = sorted(self._cal_head_mot_rejected)
+        rej_median = rej_sorted[n_rej // 2] if n_rej else None
+        hm_info = dict(
+            head_mot_accepted=n_acc,
+            head_mot_rejected=n_rej,
+            head_mot_rejected_median_acc_deg=None if rej_median is None else round(rej_median, 1),
+            head_acc_max_deg=float(self.get_parameter("head_acc_max_deg").value),
+        )
+
+        # Pick heading source.
+        min_head_mot = int(self.get_parameter("head_mot_min_samples").value)
+        bearing_rad = None
+        source_str = ""
+        distance = None
+        if n_acc >= min_head_mot:
+            sx = sum(math.sin(b) for b, _ in self._cal_head_mot_samples)
+            cx = sum(math.cos(b) for b, _ in self._cal_head_mot_samples)
+            bearing_rad = math.atan2(sx, cx)
+            avg_acc = sum(a for _, a in self._cal_head_mot_samples) / n_acc
+            source_str = f"head_mot (N={n_acc}, avg head_acc={avg_acc:.2f}°)"
+        else:
+            # Two-fix fallback.
+            if self._cal_start_fix is None or self._latest_fix is None:
+                self._abort(
+                    f"head_mot insufficient ({n_acc} accepted, need {min_head_mot}) "
+                    "and no fixes for fallback", **hm_info)
+                return None
+            distance = _gnss_distance_m(
+                self._cal_start_fix.latitude, self._cal_start_fix.longitude,
+                self._latest_fix.latitude,    self._latest_fix.longitude,
+            )
+            min_dist = float(self.get_parameter("yaw_calibration_min_distance_m").value)
+            if distance < min_dist:
+                self._abort(
+                    f"head_mot insufficient ({n_acc} accepted, need {min_head_mot}) and "
+                    f"two-fix fallback only moved {distance:.2f} m (need >= {min_dist:.2f} m)",
+                    distance_m=round(distance, 2), **hm_info)
+                return None
+            bearing_rad = _gnss_bearing_enu_rad(
+                self._cal_start_fix.latitude, self._cal_start_fix.longitude,
+                self._latest_fix.latitude,    self._latest_fix.longitude,
+            )
+            source_str = f"two-fix bearing (distance={distance:.2f} m)"
+
+        # Crab correction: bearing is the course over ground; heading = course - crab.
+        crab_deg = None
+        crab_info = "crab correction off"
+        crab_ok = True
+        if bool(self.get_parameter("crab_correction").value):
+            n_v = len(self._cal_vel_samples)
+            if n_v >= 5:
+                vx = sum(v[0] for v in self._cal_vel_samples) / n_v
+                vy = sum(v[1] for v in self._cal_vel_samples) / n_v
+                if math.hypot(vx, vy) >= float(self.get_parameter("crab_min_speed_mps").value):
+                    crab_deg = math.degrees(math.atan2(vy, vx))
+                    if abs(crab_deg) <= float(self.get_parameter("crab_max_deg").value):
+                        bearing_rad -= math.radians(crab_deg)
+                        crab_info = f"crab {crab_deg:+.1f}° subtracted (body v {vx:+.2f},{vy:+.2f} m/s)"
+                    else:
+                        crab_ok = False
+                        crab_info = (f"crab {crab_deg:+.1f}° NOT applied (> crab_max_deg; "
+                                     "drive straight forward)")
+                else:
+                    crab_info = f"crab not applied (body speed {math.hypot(vx, vy):.2f} m/s too low)"
+            else:
+                crab_info = "crab not applied (no local EKF odometry during the window)"
+
+        return bearing_rad, source_str, distance, crab_deg, crab_info, crab_ok, hm_info
 
     def _abort(self, reason: str, **fields) -> None:
         self.get_logger().warn(

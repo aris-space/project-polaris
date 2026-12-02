@@ -26,7 +26,8 @@ sbl_position_filter:
     topside_heading_deg: 0.0
     receiver_depth_m: 0.35
     locator_lever_arm: [-0.614, 0.0, 0.197]   # base_link -> sbl_link (sensors launch static TF)
-    gnss_lever_arm: [0.0, 0.0, 0.0]           # base_link -> GNSS antenna (surface calibration only)
+    gnss_lever_arm: [0.0, 0.0, 0.0]           # keep 0: /fix is already base_link (gnss_selector moves the antenna
+                                              # position to base_link); a non-zero value would apply it twice
 
     # Corrections
     sound_speed_correction: true     # box uses 1475 m/s; c from /sensors/water/speed_of_sound_m_s, else Keller T

@@ -28,6 +28,8 @@ setup(
     entry_points={
         "console_scripts": [
             "fix_qos_bridge = gnss_bringup_pkg.fix_qos_bridge:main",
+            "ubx_serial_gnss = gnss_bringup_pkg.ubx_serial_gnss:main",
+            "gnss_selector = gnss_bringup_pkg.gnss_selector:main",
         ],
     },
 )

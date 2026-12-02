@@ -64,6 +64,10 @@ try:
 except ImportError:  # pragma: no cover
     CalibrationEvent = None
 try:
+    from custom_msgs.msg import GnssHeading
+except ImportError:  # pragma: no cover
+    GnssHeading = None
+try:
     from xsens_mti_ros2_driver.msg import XsStatusWord
 except ImportError:  # pragma: no cover
     XsStatusWord = None
@@ -98,8 +102,17 @@ DVL_CONFIG_PERIOD_S = 10.0  # get_config poll period while in water
 FRESH_S = 2.0               # a sensor topic older than this is "not publishing"
 
 
-def row(level: str, label: str, value: str = "") -> dict:
-    return {"level": level, "label": label, "value": value}
+def row(level: str, label: str, value: str = "", advisory: bool = False) -> dict:
+    """One readiness row. advisory=True: shown with its own light, but it neither blocks the step's
+    readiness nor the steps that require it (information only)."""
+    r = {"level": level, "label": label, "value": value}
+    if advisory:
+        r["advisory"] = True
+    return r
+
+
+def gating(rows):
+    return [r for r in rows if not r.get("advisory")]
 
 
 def worst(levels) -> str:
@@ -272,6 +285,8 @@ class StartupManager(Node):
             sub(State, "/pixhawk/heartbeat", self._keep("hb"), sd)
         sub(PoseWithCovarianceStamped, "/sensors/pressure/pose_enu",
             self._keep("depth", lambda m: -float(m.pose.pose.position.z)), sd)
+        if GnssHeading is not None:
+            sub(GnssHeading, "/gnss/heading", self._keep("gnss_heading"), 10)
         sub(String, "/imu_yaw_correction/calibration_result",
             self._keep("cal_result", lambda m: json.loads(m.data)), LATCHED)
         sub(String, "/sbl_quick_check/verdict", self._keep("sbl_verdict", lambda m: json.loads(m.data)), LATCHED)
@@ -498,7 +513,7 @@ class StartupManager(Node):
     def _blocked_by(self, step, levels=None):
         levels = levels if levels is not None else self._step_levels()
         return [req for req in step.get("requires", [])
-                if not levels.get(req) or any(r["level"] != "ok" for r in levels[req])]
+                if not gating(levels.get(req, [])) or any(r["level"] != "ok" for r in gating(levels[req]))]
 
     def _tick(self):
         for key, run in list(self.runs.items()):
@@ -538,8 +553,8 @@ class StartupManager(Node):
             steps_out.append({
                 "id": step["id"], "label": step["label"], "hint": step.get("hint", ""),
                 "requires": step.get("requires", []), "blocked_by": blocked,
-                "checks": rows, "level": worst(r["level"] for r in rows) if rows else "ok",
-                "ready": bool(rows) and all(r["level"] == "ok" for r in rows),
+                "checks": rows, "level": worst(r["level"] for r in gating(rows)) if gating(rows) else "ok",
+                "ready": bool(gating(rows)) and all(r["level"] == "ok" for r in gating(rows)),
                 "actions": actions, "log": log[-12:],
             })
         self.state_pub.publish(String(data=json.dumps({"time_s": round(time.time(), 2), "steps": steps_out})))
@@ -659,18 +674,40 @@ def check_dvl(m):
     return rows
 
 
+def check_gnss_heading(m):
+    """Advisory row: is the dual-antenna heading (reference of the calibration) available right now?"""
+    if GnssHeading is None:
+        return row("warn", "GNSS heading (info)", "custom_msgs/GnssHeading not available", advisory=True)
+    if not m._fresh("gnss_heading", 3.0):
+        return row("warn", "GNSS heading (info)", "no /gnss/heading (dual_gnss_heading not running?)",
+                   advisory=True)
+    h = m.v["gnss_heading"]
+    names = {0: "none", 1: "float", 2: "fixed"}
+    rtk = f"RTK rear {names.get(h.carr_soln_rear, '?')} / front {names.get(h.carr_soln_front, '?')}"
+    if h.valid:
+        return row("ok", "GNSS heading (info)",
+                   f"{h.heading_compass_deg:.1f}° ±{h.sigma_deg:.1f}° · baseline {h.baseline_m:.3f} m "
+                   f"(frames {h.baseline_expected_m:.3f} m) · {rtk}", advisory=True)
+    return row("warn", "GNSS heading (info)", f"not valid: {h.reason} — calibration uses the course method",
+               advisory=True)
+
+
 def check_heading_cal(m):
+    gnss_row = check_gnss_heading(m)
     res = m.v.get("cal_result")
     if res is None:
-        return [row("idle", "heading calibration", "not run yet")]
+        return [row("idle", "heading calibration", "not run yet"), gnss_row]
     st = res.get("status")
     lvl = {"ok": "ok", "running": "warn", "warn_turned": "warn", "warn_crab": "warn"}.get(st, "fail")
     detail = f"{st}, offset {res.get('offset_applied_deg')}°"
+    src = res.get("heading_source")
+    if src:
+        detail += f" · {'dual antenna' if src == 'dual_antenna' else 'course (drive)'}"
     if res.get("time_s"):
         detail += f" · {_ago(float(res['time_s']))}"
     if st == "aborted":
         detail += f" — {res.get('reason', '')}"
-    return [row(lvl, "heading calibration", detail)]
+    return [row(lvl, "heading calibration", detail), gnss_row]
 
 
 def check_sbl_heading(m):

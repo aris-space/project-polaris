@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Calibrate the Waterlinked topside POSITION from the vehicle's GNSS RTK (thesis).
 
-Procedure: manually heave the vehicle so its GNSS antenna is directly above the topside, then run this.
+Procedure: manually heave the vehicle so its REAR GNSS antenna (receiver 1, /gnss1/*) is directly above the
+topside, then run this. It reads that receiver's raw antenna position, not /fix (the gnss_selector output, moved to
+base_link and possibly from the front receiver).
 It reads the vehicle's RTK lat/lon, writes it to the box as the topside static position
 (config/generic.static_lat/static_lon, static mode), and verifies via /position/master.
 
@@ -39,9 +41,9 @@ class SblPositionCalibration(Node):
         p = self.declare_parameter
         self.url = p("waterlinked_url", "http://192.168.194.94").value.rstrip("/")
         self.source = str(p("source", "gnss").value).lower()
-        self.fix_topic = p("fix_topic", "/fix").value
-        self.pvt_topic = p("pvt_topic", "/ubx_nav_pvt").value
-        self.hpposllh_topic = p("hpposllh_topic", "/ubx_nav_hp_pos_llh").value
+        self.fix_topic = p("fix_topic", "/gnss1/fix").value
+        self.pvt_topic = p("pvt_topic", "/gnss1/ubx_nav_pvt").value
+        self.hpposllh_topic = p("hpposllh_topic", "/gnss1/ubx_nav_hp_pos_llh").value
 
         self.require_rtk_fixed = bool(p("require_rtk_fixed", True).value)
         self.h_acc_max_m = float(p("h_acc_max_m", 0.50).value)

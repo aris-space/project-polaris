@@ -14,6 +14,12 @@
   <depend>ublox_dgnss_node</depend>
   <depend>ublox_nav_sat_fix_hp_node</depend>
   <depend>ntrip_client</depend>
+  <depend>std_msgs</depend>
+  <depend>ublox_ubx_msgs</depend>
+  <depend>rtcm_msgs</depend>
+  <depend>tf2_ros</depend>
+  <exec_depend>python3-serial</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>

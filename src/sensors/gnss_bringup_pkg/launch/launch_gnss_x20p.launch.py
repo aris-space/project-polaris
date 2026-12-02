@@ -1,5 +1,6 @@
 import os
 
+import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction
@@ -9,13 +10,34 @@ from launch_ros.actions import ComposableNodeContainer, Node, PushRosNamespace
 from launch_ros.descriptions import ComposableNode
 
 
+def antenna_tf_node(name, antenna, respawn, respawn_delay):
+    """static_transform_publisher base_link -> antenna['frame_id'] from one entry of gnss_antennas.yaml."""
+    args = []
+    for key in ("x", "y", "z", "roll", "pitch", "yaw"):
+        args += [f"--{key}", str(float(antenna.get(key, 0.0)))]
+    args += ["--frame-id", "base_link", "--child-frame-id", antenna["frame_id"]]
+    return Node(
+        package="tf2_ros",
+        executable="static_transform_publisher",
+        name=name,
+        arguments=args,
+        output="screen",
+        respawn=respawn,
+        respawn_delay=respawn_delay,
+    )
+
+
 def generate_launch_description():
     package_dir = get_package_share_directory("gnss_bringup_pkg")
     default_config = os.path.join(package_dir, "config", "ublox_x20p_rover.yaml")
+    with open(os.path.join(package_dir, "config", "gnss_antennas.yaml"), encoding="utf-8") as fh:
+        antennas = yaml.safe_load(fh)
 
     gnss_config = LaunchConfiguration("gnss_config")
     log_level = LaunchConfiguration("log_level")
     namespace = LaunchConfiguration("namespace")
+    start_gnss2 = LaunchConfiguration("start_gnss2")
+    start_selector = LaunchConfiguration("start_gnss_selector")
 
     use_ntrip = LaunchConfiguration("use_ntrip")
     ntrip_use_https = LaunchConfiguration("ntrip_use_https")
@@ -82,34 +104,49 @@ def generate_launch_description():
         ],
     )
 
-    # Static base_link -> gnss_link (must match FRAME_ID in gnss_config, e.g. ublox_x20p_rover.yaml).
-    # CAD: translation CENTER_OF_MASS_LINK -> GNSS_LINK, no rotation (meters, vehicle frame).
-    # Assumes base_link coincides with center-of-mass (same convention as IMU/DVL static TFs).
-    static_tf_base_to_gnss = Node(
-        package="tf2_ros",
-        executable="static_transform_publisher",
-        name="static_tf_base_to_gnss",
-        arguments=[
-            "--x",
-            "-0.0057",
-            "--y",
-            "-0.00024",
-            "--z",
-            "0.174",
-            "--roll",
-            "0.0",
-            "--pitch",
-            "0.0",
-            "--yaw",
-            "0.0",
-            "--frame-id",
-            "base_link",
-            "--child-frame-id",
-            "gnss_link",
-        ],
+    # Two GNSS antennas (towers): base_link -> gnss_link (rear, receiver 1 on the M.2; must match FRAME_ID in
+    # ublox_x20p_rover.yaml) and base_link -> gnss_link_2 (front, receiver 2 on the UART bridge). Values in
+    # config/gnss_antennas.yaml (still blank = 0.0, to be filled in). The old single-antenna CAD value
+    # (-0.0057, -0.00024, 0.174) belonged to the previous antenna position.
+    static_tf_base_to_gnss = antenna_tf_node(
+        "static_tf_base_to_gnss", antennas["rear"], respawn, respawn_delay
+    )
+    static_tf_base_to_gnss_2 = antenna_tf_node(
+        "static_tf_base_to_gnss_2", antennas["front"], respawn, respawn_delay
+    )
+
+    # Receiver 2 (front antenna) on the UART-to-USB bridge. ublox_dgnss is USB-only (libusb, u-blox vendor ID)
+    # and never opens a tty, so the two drivers cannot take each other's receiver. The port comes from
+    # config_pkg.constants.Ports.GNSS2_PORT; sensors.launch.py checks it against the other serial sensors.
+    # It gets the same RTCM corrections (/ntrip_client/rtcm) and publishes /gnss2/{ubx_nav_pvt,
+    # ubx_nav_hp_pos_llh,fix}, the same set as receiver 1 under /gnss1 (redundancy, see gnss_selector).
+    gnss2_node = Node(
+        package="gnss_bringup_pkg",
+        executable="ubx_serial_gnss",
+        name="ubx_serial_gnss",
+        namespace="gnss2",
         output="screen",
         respawn=respawn,
         respawn_delay=respawn_delay,
+        parameters=[{"frame_id": antennas["front"]["frame_id"]}],
+        arguments=["--ros-args", "--log-level", log_level],
+        condition=IfCondition(start_gnss2),
+    )
+
+    # Redundancy: receiver 1 publishes under /gnss1 (namespace arg, default gnss1), receiver 2 under /gnss2. The
+    # selector republishes the ACTIVE one (rear = primary, front = backup) on /fix, /ubx_nav_pvt and
+    # /ubx_nav_hp_pos_llh, moved from the antenna to base_link (lever arm from the TFs above, rotated with the
+    # corrected IMU orientation). Everything downstream (datum watchdog, EKF, NTRIP GGA, start-up panel, health
+    # check) keeps reading those un-namespaced topics. Switch reason / state: /gnss/selector_status.
+    gnss_selector_node = Node(
+        package="gnss_bringup_pkg",
+        executable="gnss_selector",
+        name="gnss_selector",
+        output="screen",
+        respawn=respawn,
+        respawn_delay=respawn_delay,
+        arguments=["--ros-args", "--log-level", log_level],
+        condition=IfCondition(start_selector),
     )
 
     # Use LORD ntrip_client here because it can consume /fix and generate/sent GGA
@@ -154,7 +191,24 @@ def generate_launch_description():
         [
             DeclareLaunchArgument("gnss_config", default_value=default_config),
             DeclareLaunchArgument("log_level", default_value="INFO"),
-            DeclareLaunchArgument("namespace", default_value=""),
+            DeclareLaunchArgument(
+                "namespace",
+                default_value="gnss1",
+                description="Namespace of receiver 1 (rear, ublox_dgnss). The selector reads /gnss1/*.",
+            ),
+            DeclareLaunchArgument(
+                "start_gnss_selector",
+                default_value="true",
+                description=(
+                    "Start gnss_selector (publishes /fix, /ubx_nav_pvt, /ubx_nav_hp_pos_llh). Without it "
+                    "nothing publishes those topics."
+                ),
+            ),
+            DeclareLaunchArgument(
+                "start_gnss2",
+                default_value="true",
+                description="Start the serial driver of the second receiver (front antenna) -> /gnss2/*.",
+            ),
             DeclareLaunchArgument("use_ntrip", default_value="false"),
             DeclareLaunchArgument(
                 "ntrip_use_https",
@@ -199,6 +253,9 @@ def generate_launch_description():
             ),
             gnss_container,
             static_tf_base_to_gnss,
+            static_tf_base_to_gnss_2,
+            gnss2_node,
+            gnss_selector_node,
             ntrip_node,
         ]
     )

@@ -20,6 +20,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/SblRaw.msg"
   "msg/SblReceiverConfig.msg"
   "msg/CalibrationEvent.msg"
+  "msg/GnssHeading.msg"
   DEPENDENCIES std_msgs builtin_interfaces
 )
 

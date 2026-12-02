@@ -1,0 +1,26 @@
+# Mounting of the two GNSS antennas (GNSS towers) relative to base_link, metres / radians, vehicle frame
+# (x forward, y left, z up). Read by launch_gnss_x20p.launch.py -> two static TFs.
+#
+# TODO (Gleb): fill in the measured / CAD values. While both are 0.0 the dual-antenna heading
+# (/gnss/heading, dual_gnss_heading) reports "antenna frames not set" and the heading calibration
+# (imu_yaw_correction, heading_source auto) falls back to the drive-a-line course method.
+#
+# rear  = receiver 1 on the M.2 (USB, ublox_dgnss, topics /fix, /ubx_nav_*), frame gnss_link
+# front = receiver 2 on the UART bridge (ubx_serial_gnss, topics /gnss2/*),    frame gnss_link_2
+# Heading baseline = rear -> front.
+rear:
+  frame_id: gnss_link
+  x: 0.0
+  y: 0.0
+  z: 0.0
+  roll: 0.0
+  pitch: 0.0
+  yaw: 0.0
+front:
+  frame_id: gnss_link_2
+  x: 0.0
+  y: 0.0
+  z: 0.0
+  roll: 0.0
+  pitch: 0.0
+  yaw: 0.0

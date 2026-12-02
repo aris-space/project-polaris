@@ -117,7 +117,7 @@ TOPIC_CHECKS: List[Tuple[str, str, Any, str, Any]] = [
     ("SBL waterlinked", "/waterlinked_ugps/navsatfix", NavSatFix, "min_rate", 1.0),
     # DVL velocity reports (~4-10 Hz in water); none in air (acoustics off) -> WARN only.
     *([("DVL", "/sensors/dvl/velocity", Dvl, "min_rate_in_water", 2.0)] if Dvl is not None else []),
-    # ("Ultrasonic front", "/front/ultrasonic/distance", Float32, "min_rate", 5.0),
+    # Front ultrasonic removed 2026-12-02 (its UART carries the second GNSS receiver).
     ("Ultrasonic top", "/top/ultrasonic/distance", Float32, "min_rate", 5.0),
     ("Camera front info", "/front/camera/camera_info", CameraInfo, "received", None),
     (

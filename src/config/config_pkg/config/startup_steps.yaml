@@ -80,7 +80,7 @@ steps:
 
   - id: sbl_position
     label: "4 · SBL topside position"
-    hint: "RTK FIXED, vehicle held over the topside reference. Writes the topside position to the box."
+    hint: "RTK FIXED, vehicle held with its REAR GNSS antenna over the topside reference. Writes the topside position to the box."
     requires: [rtk]
     checks: [sbl_position]
     actions:
@@ -98,7 +98,7 @@ steps:
 
   - id: heading_cal
     label: "6 · Heading calibration"
-    hint: "Press, then drive straight forward at the surface for 10 s (RTK)."
+    hint: "Both antennas RTK FIXED: press and keep the vehicle still at the surface for 10 s. If the GNSS heading row is not valid, the course method is used: press, then drive straight forward for 10 s."
     requires: [rtk]
     checks: [heading_cal]
     actions:
