@@ -12,11 +12,11 @@ supporting nodes, and a thruster-based DVL fallback for extended DVL outages.
 IMU ──[imu_yaw_correction]──┐
 DVL ──────────────────────────┤──> ekf_local (30 Hz) ──> /odometry/filtered/local
 Pressure ─────────────────────┘         │
-                                 [odometry_validator]
-                                         │
-GPS ──[datum_watchdog]──> navsat_transform ──┤
-                                         │
-                              ekf_global (10 Hz) ──> /odometry/filtered/global
+                                 [odometry_validator] ──> datum watchdog (odom anchor)
+
+GPS ──[datum_watchdog]──> /gps/validated ──[gps_to_map_position]──┐
+IMU (corrected), DVL, pressure (map frame) ───────────────────────┤
+                                                                   └──> ekf_global (20 Hz) ──> /odometry/filtered/global
 
 TF:  map → odom → base_link
 
@@ -33,22 +33,27 @@ Fuses IMU + DVL + pressure. Produces the `odom → base_link` TF and
 
 | Sensor | Topic | States fused |
 |--------|-------|--------------|
-| IMU (XSens MTi 600) | `/imu/data` | Orientation (roll, pitch, yaw), angular velocity |
+| IMU (XSens MTi 600) | `/imu/data_corrected` (from `imu_yaw_correction`) | Orientation (roll, pitch, yaw), angular velocity |
 | DVL (WaterLinked A50) | `/sensors/dvl/odometry_cov` | Linear velocity (vx, vy, vz) |
 | Pressure sensor | `/sensors/pressure/pose_enu` | Z-position (depth) |
-| Thruster fallback *(optional)* | `/sensors/thruster/odometry_cov` | Linear velocity — only when DVL absent |
+| Thruster fallback *(optional)* | `/sensors/thruster/odometry_cov` | vx, vy — only when DVL absent (its vz is not fused) |
 
-### Global EKF — spawned on first quality GNSS fix, 10 Hz
+### Global EKF — spawned on first quality GNSS fix, 20 Hz
 
-Fuses local EKF output + GPS. Produces the `map → odom` TF and
-`/odometry/filtered/global`. Started by `gnss_datum_watchdog` once h_acc ≤ 0.5 m.
+Fuses the same raw sensors as the local EKF plus the GNSS position; the local EKF's output
+is not fed into it. Produces the `map → odom` TF and `/odometry/filtered/global`. Started by
+`gnss_datum_watchdog` once h_acc ≤ 0.5 m.
 
 | Sensor | Topic | States fused |
 |--------|-------|--------------|
-| Local EKF (validated) | `/odometry/filtered/local_validated` | Orientation, velocity |
-| GPS via navsat_transform | `/odometry/gps` | X, Y position (ENU) |
+| IMU | `/imu/data_corrected` | Orientation, angular velocity |
+| DVL | `/sensors/dvl/odometry_cov` | Linear velocity (vx, vy, vz) |
+| Pressure (map frame, via `pressure_pose_frame_fix`) | `/sensors/pressure/pose_enu_map` | Z-position (depth) |
+| GNSS via `gps_to_map_position` | `/odometry/gps_map` | X, Y position (true ENU, map frame) |
 
 Z-position is deliberately excluded from GPS fusion; pressure handles depth.
+`navsat_transform_node` is still launched, but the global EKF does not fuse its output
+(`/odometry/gps`); see the comments in `config/ekf_global.yaml`.
 
 ---
 
@@ -59,9 +64,11 @@ Z-position is deliberately excluded from GPS fusion; pressure handles depth.
 Standard `robot_localization::ekf_node` instances. Config files:
 `config/ekf_local.yaml`, `config/ekf_global.yaml`.
 
-Key tuning decision — `sensor_timeout: 999999`: the EKF only advances on
-real measurements and never falls back to predict-to-wall-clock, preventing
-multi-day `dt` during rosbag replay clock gaps.
+Timing: both configs use `sensor_timeout: 0.05` together with
+`predict_to_current_time: true`, so on every timer tick (`frequency`: 30 Hz local,
+20 Hz global) the filter predicts to the current time and publishes. An earlier
+setting, `sensor_timeout: 999999`, kept the filter from predicting between
+measurements; the comments in `config/ekf_global.yaml` give the history.
 
 ---
 
@@ -78,7 +85,7 @@ UBX-NAV-HPPOSLLH).
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `fix_topic` | `/gps/selected` | Raw NavSatFix input |
+| `fix_topic` | `/fix` | Raw NavSatFix input |
 | `h_acc_topic` | `/ubx_nav_hp_pos_llh` | UBX accuracy source (empty = disable gate) |
 | `h_acc_max_m` | `0.50` | Maximum acceptable horizontal accuracy |
 | `max_fix_distance_m` | `100000` | Reject fixes > this distance from datum |
@@ -90,7 +97,8 @@ UBX-NAV-HPPOSLLH).
 
 Forwards `/odometry/filtered/local` → `/odometry/filtered/local_validated`
 while dropping messages whose `header.stamp` jumps forward by more than
-`max_forward_jump_s`. Guards the global EKF against wall-clock stamp glitches
+`max_forward_jump_s`. Guards its consumers (the datum watchdog and
+`navsat_transform`) against wall-clock stamp glitches
 that occur during offline rosbag replay when `/clock` is briefly unavailable,
 which would otherwise produce `dt ≈ 3 days` and blow up the predict step.
 
@@ -104,9 +112,12 @@ which would otherwise produce `dt ≈ 3 days` and blow up the predict step.
 ### `imu_yaw_correction`
 
 Pre-EKF heading correction. Rotates `/imu/data` orientation about +Z by
-`yaw_offset_deg` and republishes on `/imu/data_corrected`. Used by the
-anchored launch to calibrate IMU heading against GNSS bearing via a
-service-triggered forward-drive maneuver.
+`yaw_offset_deg` and republishes on `/imu/data_corrected`, which both EKFs
+fuse. On the vehicle it is started by `config_pkg`'s `sensors.launch.py`, not by
+`ekf_localization.launch.py`; `ekf_anchored.launch.py` and the offline replay
+launches start their own instance. The heading is calibrated against the GNSS
+course via a service-triggered straight forward drive. The offset is not stored:
+after a restart of the node it is 0 again.
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
@@ -116,6 +127,57 @@ service-triggered forward-drive maneuver.
 
 **Service:** `~/calibrate_yaw_offset` (`std_srvs/Trigger`) — samples IMU yaw
 and GNSS heading over 10 s to auto-compute the offset.
+
+**Calibration record:** `/calibration/imu_yaw_offset` (`custom_msgs/CalibrationEvent`,
+latched): the offset in use, with the time it was set. It is published:
+- at node start, with status `startup` (so a restart that resets the offset to 0 is visible with its time);
+- after every applied calibration, with status `ok`, `warn_turned` or `warn_crab`. The window holds the IMU
+  stamps of the first and last sample;
+- when `yaw_offset_deg` is set by hand, with status `set_by_parameter`.
+
+Aborted calibrations leave the offset unchanged and only appear on
+`~/calibration_result`, whose JSON now carries `time_s`. See "Calibration records" below.
+
+---
+
+### `heading_check`
+
+Live check of the heading in use (`/imu/data_corrected`) against RTK. The true heading is the course over
+ground from `/odometry/gps_map` minus the crab angle from the DVL body velocity. A window is only evaluated
+on straight legs at the surface with good GNSS. Started by `config_pkg`'s `sensors.launch.py`
+(`start_heading_check:=true`) and stays idle until the EKFs and the GNSS map positions are up.
+
+It publishes the following topics:
+- `/heading_check/error_deg` (latched median);
+- `/heading_check/status` (JSON);
+- `/calibration/heading_check` (`custom_msgs/CalibrationEvent`, one per evaluated window): `value` = this
+  window's error, `window_start`/`window_end` = the GNSS samples that bound it, and `detail` = the true,
+  our and raw IMU heading plus the suggested `yaw_offset_deg`.
+
+A series of these records over a run gives the heading drift against RTK.
+
+### `calibration_monitor`
+
+Stamped, latched records of calibrations that otherwise leave no time in a bag. They are needed for the
+heading start of the thesis particle filter: when the heading was last calibrated, and with what value,
+on the Jetson clock. Started by `config_pkg`'s `sensors.launch.py` (`start_calibration_monitor:=true`).
+
+| Topic | Content |
+|-------|---------|
+| `/calibration/xsens_gyro_bias` | Xsens gyro-bias estimation (no-rotation update), one record per finished run. Watches `/gyro_bias_trigger` and `/status` (`no_rotation_update_status`). Status `ok` (3→0), `aborted` (3→2, bias not updated), `no_start` (trigger without a run), `aborted_before_monitor_start`. The window is when the run started and ended; `detail` holds the trigger time and the duration. `value` = NaN (the driver does not output the bias). |
+| `/calibration/sbl_topside_heading` | Topside unit heading (`config/generic` `static_orientation`, deg CW from North), polled over HTTP every 2 s. Status `observed` (first value seen; when it was set is unknown), `changed` (set outside the ROS tools, e.g. in the GUI, between window start and end), `written` (by `sbl_heading_calibration` / `sbl_heading_set`; stamp = time of the write). |
+
+### Calibration records (`custom_msgs/CalibrationEvent`)
+
+`header.stamp` (when the record became final, node clock), `name`, `status`, `value` + `unit`,
+`window_start` / `window_end`, `detail` (JSON extras). The publishers are latched (TRANSIENT_LOCAL, depth 1).
+`ros2 bag record -a` subscribes latched when all publishers of a topic are latched, so a bag started later
+still gets the last record of each topic. The recorder must run with the workspace sourced; otherwise
+`custom_msgs` is unknown and the topic is skipped.
+
+```bash
+ros2 topic echo --once --qos-durability transient_local --qos-reliability reliable /calibration/imu_yaw_offset
+```
 
 ---
 
@@ -256,8 +318,10 @@ cov_vy = 0.0027 (m/s)²    # assume-zero uncertainty
 cov_vz = 0.0009 (m/s)²    # assume-zero uncertainty (depth hold)
 ```
 
-DVL covariance diagonal is ~1 × 10⁻⁸ (m/s)². The ratio of ~600 000× ensures
-the EKF ignores the thrust model completely the moment DVL recovers — no manual
+The DVL covariance diagonal is at least 4.4 × 10⁻⁶ (m/s)² for vx (the stationary
+floor in `dvl_a50_pkg`; it was ~1 × 10⁻⁸ when this section was first written), so
+the ratio is about 1300× or less. That is still enough for the EKF to follow the
+DVL once it recovers, and the node stops publishing then anyway — no manual
 switching or parameter changes needed.
 
 ### Integration
@@ -268,6 +332,16 @@ wired to `/sensors/thruster/odometry_cov`. The node is silent until DVL has
 been absent for `dvl_timeout_s` (default 3 s), so it has zero effect during
 normal operation.
 
+Two details of "absent":
+
+- A DVL sample counts as present here with 4 good beams (`dvl_min_good_beams`,
+  default 4) — the same rule as `min_good_beams` in `dvl_a50_pkg`, which marks
+  samples with fewer beams as no-lock. Keep the two equal: with 3 here, a stretch
+  of 3-beam samples gave the EKF neither source. The comment at that parameter in
+  the node gives the replay results behind the value.
+- From node start until the first valid DVL sample the fallback is active at once,
+  without the `dvl_timeout_s` wait.
+
 ### Limitations
 
 - Model is valid for zero or near-zero water current. In significant current
@@ -276,9 +350,12 @@ normal operation.
   not captured; the model outputs `vy = 0` during those periods.
 - The servo topic is published at ~2 Hz by MAVLink. Between updates the node
   holds the last known command (zero-order hold).
-- Validity is conditional on depth-hold being active (vz ≈ 0). If the AUV is
-  ascending or descending under thruster control during a DVL dropout, the
-  vz = 0 assumption will introduce depth error.
+- The node still publishes `vz = 0`, but the local EKF does not fuse it
+  (`odom1_config` in `ekf_local.yaml`, since 2026-11-24): during an outage the
+  filter keeps getting vertical speed from the pressure depth, and replays showed
+  that the `vz = 0` claim made it worse (real outages 0.047 vs 0.036 m/s error,
+  injected ones 0.046 vs 0.020). `vx` and `vy` are fused; they have no other
+  source in an outage.
 
 ---
 
@@ -292,9 +369,11 @@ Local EKF inputs:
   IMU            → roll, pitch, yaw, droll, dpitch, dyaw        (always)
   DVL            → vx, vy, vz                                   (always, ~9 Hz)
   Pressure       → z                                            (always, ~50 Hz)
-  Thruster model → vx, vy, vz  (high covariance)               (DVL absent only)
+  Thruster model → vx, vy  (high covariance; vz not fused)     (DVL absent only)
 
-Global EKF inputs:
-  Local EKF      → roll, pitch, yaw, vx, vy, vz                (always)
-  navsat_transform → x, y  (GPS ENU)                           (GPS present)
+Global EKF inputs (same raw sensors, not the local EKF's output):
+  IMU            → roll, pitch, yaw, droll, dpitch, dyaw        (always)
+  DVL            → vx, vy, vz                                   (always, ~9 Hz)
+  Pressure       → z  (map frame)                               (always, ~50 Hz)
+  gps_to_map_position → x, y  (GNSS, true ENU)                  (GNSS gate open)
 ```

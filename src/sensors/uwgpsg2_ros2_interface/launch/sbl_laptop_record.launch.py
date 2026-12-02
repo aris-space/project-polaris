@@ -35,6 +35,8 @@ SBL_TOPICS = [
     f"{NS}/locator_position_relative_wrt_topside",
     f"{NS}/locator_position_topside_ned",
     f"{NS}/antenna_marker",
+    # stamped record of a topside heading write by sbl_heading_set / sbl_heading_calibration
+    "/calibration/sbl_topside_heading_write",
 ]
 
 

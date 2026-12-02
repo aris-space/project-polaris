@@ -51,6 +51,7 @@ from .sbl_heading_math import (
     fit_course,
     corrected_heading,
 )
+from .sbl_write_record import make_write_publisher, publish_write_event
 
 
 class SblHeadingCalibration(Node):
@@ -105,6 +106,8 @@ class SblHeadingCalibration(Node):
         self.create_subscription(Vector3Stamped, self.quality_topic, self._on_quality, 10)
         self.create_subscription(Vector3Stamped, self.sbl_topic, self._on_sbl, 10)
         self.create_subscription(Odometry, self.dvl_odom_topic, self._on_dvl, 10)
+        # stamped record of the write (time + value), see sbl_write_record.WRITE_EVENT_TOPIC
+        self._write_pub = make_write_publisher(self)
 
     # ------------------------------------------------------------------ callbacks
     def _on_imu(self, msg):
@@ -357,6 +360,7 @@ class SblHeadingCalibration(Node):
         if not self._put_json(self.heading_endpoint, cfg):
             print("\n[FAILED] CALIBRATION FAILED (PUT rejected by box).\n")
             return
+        publish_write_event(self, self._write_pub, h_new, h_old, "sbl_heading_calibration")
 
         print(f"  waiting {self.verify_wait_s:.0f} s, then verifying...")
         self._spin(self.verify_wait_s)
