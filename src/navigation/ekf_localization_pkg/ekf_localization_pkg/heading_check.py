@@ -16,7 +16,14 @@ the vehicle did not turn more than max_yaw_change_deg, i.e. a reasonably straigh
 Suggested offset = true heading − raw IMU yaw (/imu/data) = what imu_yaw_correction's
 yaw_offset_deg should be.
 
-Run on demand:  ros2 run ekf_localization_pkg heading_check
+Stamped record (custom_msgs/CalibrationEvent, latched): /calibration/heading_check, one per
+evaluated window. value = heading error of THIS window (our − true, deg); window_start/end = the
+GNSS samples that bound the window (node clock = Jetson clock); detail = median, true / our / raw IMU
+heading, suggested yaw_offset_deg, distance, crab. A series of these records over a run gives the
+heading drift against RTK (e.g. the suggested offset minutes apart).
+
+Started by config_pkg's sensors.launch.py (start_heading_check:=true), next to imu_yaw_correction.
+By hand:  ros2 run ekf_localization_pkg heading_check
 """
 from __future__ import annotations
 
@@ -36,6 +43,12 @@ from rclpy.qos import (
 )
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Float64, String
+from builtin_interfaces.msg import Time as TimeMsg
+
+from ekf_localization_pkg.calibration_event import (
+    create_calibration_publisher,
+    make_calibration_event,
+)
 
 
 def wrap_deg(a: float) -> float:
@@ -76,6 +89,7 @@ class HeadingCheck(Node):
         self.declare_parameter("max_yaw_change_deg", 15.0)
         self.declare_parameter("warn_threshold_deg", 10.0)
         self.declare_parameter("median_of_last", 5)
+        self.declare_parameter("calibration_event_topic", "/calibration/heading_check")
 
         self._gps: deque = deque(maxlen=400)   # (t, x, y)
         self._yaw: deque = deque(maxlen=2000)  # (t, our yaw rad)
@@ -91,6 +105,9 @@ class HeadingCheck(Node):
         )
         self._err_pub = self.create_publisher(Float64, "/heading_check/error_deg", latched)
         self._status_pub = self.create_publisher(String, "/heading_check/status", latched)
+        self._event_pub = create_calibration_publisher(
+            self, str(self.get_parameter("calibration_event_topic").value)
+        )
 
         sd = qos_profile_sensor_data
         self.create_subscription(Odometry, self.get_parameter("gps_map_topic").value, self._on_gps, sd)
@@ -111,6 +128,11 @@ class HeadingCheck(Node):
     def _on_odom(self, msg: Odometry) -> None:
         v = msg.twist.twist.linear
         self._vel.append((self._now(), v.x, v.y))
+
+    @staticmethod
+    def _time_msg(t: float) -> TimeMsg:
+        sec = int(math.floor(t))
+        return TimeMsg(sec=sec, nanosec=int(round((t - sec) * 1e9)) % 1_000_000_000)
 
     @staticmethod
     def _since(buf, t0):
@@ -154,7 +176,8 @@ class HeadingCheck(Node):
         err, true_heading = heading_error_deg(dx, dy, vx, vy, mean_yaw)
         self._errors.append(err)
         med = sorted(self._errors)[len(self._errors) // 2]
-        suggested = wrap_deg(true_heading - math.degrees(circ_mean_rad(raws)))
+        raw_heading = math.degrees(circ_mean_rad(raws))
+        suggested = wrap_deg(true_heading - raw_heading)
         self._err_pub.publish(Float64(data=float(med)))
         self._status_pub.publish(String(data=json.dumps(dict(
             error_deg=round(err, 1),
@@ -166,6 +189,21 @@ class HeadingCheck(Node):
             crab_deg=round(math.degrees(math.atan2(vy, vx)), 1),
             suggested_yaw_offset_deg=round(suggested, 1),
         ))))
+        if self._event_pub is not None:
+            self._event_pub.publish(make_calibration_event(
+                self._time_msg(t), "heading_check", "ok", value=err, unit="deg",
+                window_start=self._time_msg(start[0]), window_end=self._time_msg(t),
+                detail=dict(
+                    error_median_deg=round(med, 2),
+                    n_windows=len(self._errors),
+                    true_heading_enu_deg=round(true_heading, 2),
+                    our_heading_enu_deg=round(math.degrees(mean_yaw), 2),
+                    raw_imu_heading_enu_deg=round(raw_heading, 2),
+                    suggested_yaw_offset_deg=round(suggested, 2),
+                    gnss_distance_m=round(dist, 2),
+                    crab_deg=round(math.degrees(math.atan2(vy, vx)), 1),
+                ),
+            ))
         thr = float(self.get_parameter("warn_threshold_deg").value)
         msg_txt = (f"heading error {err:+.1f}° (median {med:+.1f}° over {len(self._errors)}), "
                    f"suggested yaw_offset_deg {suggested:+.1f}°")

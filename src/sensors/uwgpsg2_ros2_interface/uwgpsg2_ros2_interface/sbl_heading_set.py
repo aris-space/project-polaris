@@ -25,6 +25,7 @@ import rclpy
 from rclpy.node import Node
 
 from .sbl_heading_math import norm180, norm360
+from .sbl_write_record import make_write_publisher, publish_write_event
 
 
 class SblHeadingSet(Node):
@@ -40,6 +41,8 @@ class SblHeadingSet(Node):
         self.verify_wait_s = float(p("verify_wait_s", 5.0).value)
         self.verify_tol_deg = float(p("verify_tol_deg", 1.0).value)
         self.http_timeout_s = float(p("http_timeout_s", 5.0).value)
+        # stamped record of the write (time + value), see sbl_write_record.WRITE_EVENT_TOPIC
+        self._write_pub = make_write_publisher(self)
 
     def _get(self, path):
         try:
@@ -102,6 +105,7 @@ class SblHeadingSet(Node):
         if not self._put(self.endpoint, cfg):
             print("\n[FAILED] PUT rejected by box.\n")
             return
+        publish_write_event(self, self._write_pub, target, old, "sbl_heading_set")
 
         print(f"waiting {self.verify_wait_s:.0f} s, then verifying...")
         time.sleep(self.verify_wait_s)

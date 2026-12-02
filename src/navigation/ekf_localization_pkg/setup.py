@@ -33,6 +33,7 @@ setup(
             "gnss_anchored_pose = ekf_localization_pkg.gnss_anchored_pose:main",
             "navsatfix_marker = ekf_localization_pkg.navsatfix_marker:main",
             "imu_yaw_correction = ekf_localization_pkg.imu_yaw_correction:main",
+            "calibration_monitor = ekf_localization_pkg.calibration_monitor:main",
             "heading_check = ekf_localization_pkg.heading_check:main",
             "ekf_ready = ekf_localization_pkg.ekf_ready:main",
             "ekf_offline_diagnostic = ekf_localization_pkg.ekf_offline_diagnostic:main",

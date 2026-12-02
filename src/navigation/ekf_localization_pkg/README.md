@@ -128,6 +128,57 @@ after a restart of the node it is 0 again.
 **Service:** `~/calibrate_yaw_offset` (`std_srvs/Trigger`) — samples IMU yaw
 and GNSS heading over 10 s to auto-compute the offset.
 
+**Calibration record:** `/calibration/imu_yaw_offset` (`custom_msgs/CalibrationEvent`,
+latched): the offset in use, with the time it was set. It is published:
+- at node start, with status `startup` (so a restart that resets the offset to 0 is visible with its time);
+- after every applied calibration, with status `ok`, `warn_turned` or `warn_crab`. The window holds the IMU
+  stamps of the first and last sample;
+- when `yaw_offset_deg` is set by hand, with status `set_by_parameter`.
+
+Aborted calibrations leave the offset unchanged and only appear on
+`~/calibration_result`, whose JSON now carries `time_s`. See "Calibration records" below.
+
+---
+
+### `heading_check`
+
+Live check of the heading in use (`/imu/data_corrected`) against RTK. The true heading is the course over
+ground from `/odometry/gps_map` minus the crab angle from the DVL body velocity. A window is only evaluated
+on straight legs at the surface with good GNSS. Started by `config_pkg`'s `sensors.launch.py`
+(`start_heading_check:=true`) and stays idle until the EKFs and the GNSS map positions are up.
+
+It publishes the following topics:
+- `/heading_check/error_deg` (latched median);
+- `/heading_check/status` (JSON);
+- `/calibration/heading_check` (`custom_msgs/CalibrationEvent`, one per evaluated window): `value` = this
+  window's error, `window_start`/`window_end` = the GNSS samples that bound it, and `detail` = the true,
+  our and raw IMU heading plus the suggested `yaw_offset_deg`.
+
+A series of these records over a run gives the heading drift against RTK.
+
+### `calibration_monitor`
+
+Stamped, latched records of calibrations that otherwise leave no time in a bag. They are needed for the
+heading start of the thesis particle filter: when the heading was last calibrated, and with what value,
+on the Jetson clock. Started by `config_pkg`'s `sensors.launch.py` (`start_calibration_monitor:=true`).
+
+| Topic | Content |
+|-------|---------|
+| `/calibration/xsens_gyro_bias` | Xsens gyro-bias estimation (no-rotation update), one record per finished run. Watches `/gyro_bias_trigger` and `/status` (`no_rotation_update_status`). Status `ok` (3→0), `aborted` (3→2, bias not updated), `no_start` (trigger without a run), `aborted_before_monitor_start`. The window is when the run started and ended; `detail` holds the trigger time and the duration. `value` = NaN (the driver does not output the bias). |
+| `/calibration/sbl_topside_heading` | Topside unit heading (`config/generic` `static_orientation`, deg CW from North), polled over HTTP every 2 s. Status `observed` (first value seen; when it was set is unknown), `changed` (set outside the ROS tools, e.g. in the GUI, between window start and end), `written` (by `sbl_heading_calibration` / `sbl_heading_set`; stamp = time of the write). |
+
+### Calibration records (`custom_msgs/CalibrationEvent`)
+
+`header.stamp` (when the record became final, node clock), `name`, `status`, `value` + `unit`,
+`window_start` / `window_end`, `detail` (JSON extras). The publishers are latched (TRANSIENT_LOCAL, depth 1).
+`ros2 bag record -a` subscribes latched when all publishers of a topic are latched, so a bag started later
+still gets the last record of each topic. The recorder must run with the workspace sourced; otherwise
+`custom_msgs` is unknown and the topic is skipped.
+
+```bash
+ros2 topic echo --once --qos-durability transient_local --qos-reliability reliable /calibration/imu_yaw_offset
+```
+
 ---
 
 ### `gnss_anchored_pose`
