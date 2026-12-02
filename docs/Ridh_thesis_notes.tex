@@ -1,0 +1,109 @@
+% Ridh's thesis notes: short recall notes on what was reasoned through (MPC thesis).
+% Kept deliberately short. Build: latexmk -pdf Ridh_thesis_notes.tex
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=25mm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{siunitx}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage[capitalise,noabbrev]{cleveref}
+
+\sisetup{per-mode=symbol}
+\setlist{itemsep=2pt,topsep=4pt}
+
+\title{Thesis notes}
+\author{Ridh}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+% ------------------------------------------------------------------------------------------
+\section{Actuation chain}
+\label{sec:actuation}
+
+\subsection*{Split}
+\begin{itemize}
+  \item The MPC only computes a wrench $\tau = [X, Y, N]$ in \si{\newton} and \si{\newton\meter}
+        and publishes it (e.g.\ \texttt{WrenchStamped}).
+  \item A separate \textbf{actuation node} turns the wrench into the per-axis command for ArduSub.
+        Inputs: the wrench and the battery voltage. Output: the 6-element command on
+        \texttt{/pixhawk/manual\_control}.
+  \item The voltage comes from \texttt{bms\_node.py} on \texttt{diagnostics}, status
+        ``Battery: Voltage'', value a string like ``15.32V'' (parse it).
+  \item The actuation node also publishes the current thrust limits for the MPC, so the thruster
+        model lives in one place.
+\end{itemize}
+
+\subsection*{Steps}
+\begin{enumerate}
+  \item \textbf{Allocation:} $f = B^{-1}\tau$ gives the force per thruster. $B$ is square
+        (3 planar thrusters for 3 axes), so the inverse is exact.
+  \item \textbf{Force $\to$ PWM:} look up the PWM for $f_i$ in the thrust table at the current
+        voltage. This is the same table read backwards. Split the curve into its forward and
+        reverse branch first, because inside the deadband many PWMs give \SI{0}{\newton}.
+        Force $0 \to \SI{1500}{\micro\second}$.
+  \item \textbf{Normalise:} $c_i = (\mathrm{pwm}_i - 1500)/400$.
+  \item \textbf{Invert the ArduSub mixer:} $a = M^{-1} c$ gives the axis commands. Needed because
+        ArduSub mixes axis commands \emph{linearly} before the nonlinear thruster curve, and sway
+        and yaw share thrusters 2 and 3. A function per axis would only be right when a single
+        axis is active. ArduSub then computes $c = Ma$ and gets back exactly $\mathrm{pwm}_i$.
+  \item \textbf{Undo the joystick gain:} ArduSub scales every MANUAL\_CONTROL value by roughly
+        $0.4\cdot\mathrm{gain}$ before the mixer, in \emph{all} modes. Set
+        \texttt{JS\_GAIN\_DEFAULT} $=1$ (so $\pm1000$ reaches the full
+        \SIrange{1100}{1900}{\micro\second}), then multiply by 1000 and send. Heave in Stabilize
+        has its own scaling (throttle gain and offset).
+\end{enumerate}
+
+\subsection*{Thrust table}
+\begin{itemize}
+  \item Data on \texttt{feature/sysid}: \texttt{scripts/sysid/thruster\_curves/}. T500
+        datasheet \SIrange{12}{24}{\volt}, T200 \SIrange{12}{18}{\volt}.
+  \item \texttt{thruster\_map.py} (\texttt{ThrusterMap}) only does PWM $\to$ force. Missing: a
+        \texttt{pwm\_for\_force(f, V)} method ($\sim$10 lines). Move it into the MPC package so
+        sysid and actuation share one thruster model.
+  \item The same table at the current voltage gives the MPC limits (force at max/min PWM).
+        Voltage matters: less thrust at lower voltage for the same PWM.
+\end{itemize}
+
+\subsection*{Deadband}
+\begin{itemize}
+  \item With a correct table lookup it is \textbf{not a problem}: every nonzero force lands at a
+        PWM outside the deadband. It only bites with a naive linear map (PWM $\propto$ force).
+  \item Optional: round tiny forces to zero \emph{after} the solve, with hysteresis (two
+        thresholds per thruster), only if the thrusters chatter around zero.
+  \item \textbf{Not} as an MPC constraint: ``0 or at least $\varepsilon$'' is the set
+        $\{0\}\cup[\varepsilon, f_{\max}]$ with a gap, which needs a binary variable per thruster
+        (mixed-integer, not real-time). \textbf{Not} in the dynamics either: zero gradient inside
+        the deadband, kinks at the edges.
+  \item Smooth MPC-side option against tiny swings: penalise input changes $\Delta\tau$ or
+        raise $R$.
+\end{itemize}
+
+\subsection*{Updating the limits}
+\begin{itemize}
+  \item acados reads nothing itself. Callbacks only store the latest voltage; the control timer
+        reads it once per cycle, writes the bounds, then calls \texttt{solve()} (blocking).
+  \item Input-only limits can never make the problem infeasible (keep lower $\le$ upper). Once
+        there are state constraints (e.g.\ a terminal constraint), lower limits can: then use
+        slack or a gradual bound update.
+\end{itemize}
+
+\subsection*{Open points}
+\begin{itemize}
+  \item Which thrusters are MOT\_2 / MOT\_6 (sway/yaw)? No curve in \texttt{model.yaml} yet.
+  \item Vertical DD2838 curves are placeholders until the load-cell data exists.
+  \item Does ArduSub already apply a thrust curve or voltage compensation
+        (\texttt{AP\_Motors6DOF})? Otherwise it is compensated twice.
+  \item Mixer factors $M$ from the fork's frame; check against $B$.
+  \item T500 table only fits the new hardware (old recordings: T200 surge thruster).
+\end{itemize}
+
+\end{document}

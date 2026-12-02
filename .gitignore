@@ -44,3 +44,13 @@ settings.json
 mavlink_logs/
 CLAUDE.md
 
+
+# LaTeX build artifacts
+*.aux
+*.fdb_latexmk
+*.fls
+*.out
+*.synctex.gz
+*.toc
+*.bbl
+*.blg
