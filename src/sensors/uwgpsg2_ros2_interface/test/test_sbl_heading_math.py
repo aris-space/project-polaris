@@ -93,6 +93,15 @@ def test_full_pipeline():
     assert _close(corrected, 30.0, 2.0)
 
 
+
+def test_circular_std_constant_angles_no_crash():
+    """Identical angles: R can round above 1 -> must not raise (crashed the node with a constant IMU yaw)."""
+    for n in range(1, 200):
+        for a in (40.0, 0.0, 359.9, 123.456789):
+            mean, std = m.circular_mean_std_deg([a] * n)
+            assert abs(m.norm180(mean - a)) < 1e-9 and std >= 0.0 and std < 1e-5
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in fns:

@@ -44,7 +44,9 @@ def circular_mean_std_deg(angles_deg):
     a = np.radians(np.asarray(angles_deg, dtype=float))
     s, c = float(np.mean(np.sin(a))), float(np.mean(np.cos(a)))
     mean = math.degrees(math.atan2(s, c))
-    R = math.hypot(s, c)
+    # min(R, 1): for identical angles R rounds a hair above 1 -> log > 0 -> sqrt of a negative ("math domain
+    # error"); a perfectly constant IMU yaw killed sbl_heading_calibration mid-leg (found 2026-12-02).
+    R = min(math.hypot(s, c), 1.0)
     std = math.degrees(math.sqrt(-2.0 * math.log(R))) if R > 1e-9 else 180.0
     return norm360(mean), std
 
