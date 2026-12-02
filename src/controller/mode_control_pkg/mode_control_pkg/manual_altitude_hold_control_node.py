@@ -15,7 +15,8 @@ Publishes:
     by the mavlink_bridge ros2_receiver, which sends it as a MAVLink MANUAL_CONTROL
     message to the Pixhawk.
 
-Only processes joystick input when current_mode == 'ALT_HOLD'.
+Only processes joystick input when current_mode == 'ALT_HOLD' and mpc_enabled
+is off (with it on, the planar MPC sends manual_control instead).
 
 Int16MultiArray layout (6 values, roll and pitch fixed at 0):
   data[0] = x   (surge:  forward/back,  -1000 to 1000)
@@ -28,7 +29,8 @@ Int16MultiArray layout (6 values, roll and pitch fixed at 0):
 
 import rclpy
 from rclpy.node import Node
-from std_msgs.msg import String
+from rclpy.qos import QoSProfile, DurabilityPolicy
+from std_msgs.msg import String, Bool
 from std_msgs.msg import Int16MultiArray
 from sensor_msgs.msg import Joy
 from config_pkg.constants import JoyControlMapping
@@ -92,6 +94,15 @@ class ManualAltitudeHoldControlNode(Node):
             10,
         )
 
+        # MPC on/off from mode_control_node (latched topic)
+        self.mpc_enabled = False
+        self.mpc_enabled_subscription = self.create_subscription(
+            Bool,
+            "/mode_control/mpc_enabled",
+            self.mpc_enabled_callback,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+        )
+
         # Subscribe to joystick input from foxglove_bridge
         self.joy_subscription = self.create_subscription(
             Joy,
@@ -119,9 +130,18 @@ class ManualAltitudeHoldControlNode(Node):
         self.current_mode = msg.data
         self.get_logger().info(f"Mode updated: {self.current_mode}")
 
+    def mpc_enabled_callback(self, msg):
+        """Called when mode_control_node switches MPC on or off."""
+        self.mpc_enabled = msg.data
+        self.get_logger().info(f"MPC enabled: {self.mpc_enabled}")
+
+    def _active(self):
+        """True when this node, not the MPC, should send manual_control."""
+        return self.current_mode == "ALT_HOLD" and not self.mpc_enabled
+
     def joy_callback(self, msg):
         """Called when a joystick message arrives from /joy. Updates stored values and timestamp."""
-        if self.current_mode != "ALT_HOLD":
+        if not self._active():
             return
 
         self.last_joy_time = self.get_clock().now()
@@ -129,7 +149,7 @@ class ManualAltitudeHoldControlNode(Node):
 
     def timer_callback(self):
         """Publishes at 20Hz. Falls back to neutral if /joy times out."""
-        if self.current_mode != "ALT_HOLD":
+        if not self._active():
             return
 
         elapsed = (self.get_clock().now() - self.last_joy_time).nanoseconds / 1e9

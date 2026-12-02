@@ -19,10 +19,20 @@ Button layout:
   SETTING safety (Square) + D-pad Left  → Toggle collision avoidance
   SETTING safety (Square) + D-pad Right → Reboot Pixhawk
   L3 or R3 (any time, rising edge)      → Emergency disarm + reset to MANUAL
+
+ROS param mpc_enabled (bool, default False), mirrored on the latched topic
+/mode_control/mpc_enabled. It decides who sends /pixhawk/manual_control:
+  STABILIZE: False → joystick (manual_control_node),  True → full MPC
+  ALT_HOLD:  False → joystick (manual_altitude_hold_control_node),
+             True  → planar MPC (ArduSub still holds depth)
+  MANUAL / GUIDED: unaffected.
+Can be switched at any time, e.g. ros2 param set /mode_control_node mpc_enabled true
 """
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, DurabilityPolicy
+from rcl_interfaces.msg import SetParametersResult
 from std_msgs.msg import String, Bool
 from sensor_msgs.msg import Joy
 from mavros_msgs.msg import State
@@ -55,6 +65,16 @@ class ModeControlNode(Node):
         self.heartbeat_subscriber = self.create_subscription(
             State, "/pixhawk/heartbeat", self._heartbeat_cb, 10
         )
+
+        # MPC on/off. Latched (transient_local) so nodes that start later still get it.
+        self.declare_parameter("mpc_enabled", False)
+        self.mpc_enabled_publisher = self.create_publisher(
+            Bool,
+            "/mode_control/mpc_enabled",
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+        )
+        self.add_on_set_parameters_callback(self._on_params_changed)
+        self.publish_mpc_enabled(self.get_parameter("mpc_enabled").value)
 
         self.get_logger().info("Mode Control Node started. Waiting for Pixhawk heartbeat to sync initial mode...")
 
@@ -160,6 +180,22 @@ class ModeControlNode(Node):
         self.mode_publisher.publish(mode_msg)
         self.pixhawk_mode_publisher.publish(mode_msg)
         self.get_logger().info(f"Mode → {mode}")
+
+    def _on_params_changed(self, params):
+        for p in params:
+            if p.name == "mpc_enabled":
+                if not isinstance(p.value, bool):
+                    return SetParametersResult(
+                        successful=False, reason="mpc_enabled must be true or false"
+                    )
+                self.publish_mpc_enabled(p.value)
+        return SetParametersResult(successful=True)
+
+    def publish_mpc_enabled(self, enabled: bool):
+        msg = Bool()
+        msg.data = enabled
+        self.mpc_enabled_publisher.publish(msg)
+        self.get_logger().info(f"MPC {'enabled' if enabled else 'disabled'}")
 
     def publish_arm_cmd(self, arm: bool):
         msg = Bool()
