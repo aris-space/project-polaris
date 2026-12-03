@@ -9,8 +9,9 @@ from rcl_interfaces.msg import SetParametersResult
 DEFAULT_THRESHOLDS = {
     "battery_warn_current": -20.0,
     "battery_error_current": -30.0,
-    "battery_warn_voltage": 14.0,
-    "battery_error_voltage": 13.0,
+    # 6S pack, undervoltage cutoff at 21 V (3.5 V/cell)
+    "battery_warn_voltage": 22.0,
+    "battery_error_voltage": 21.5,
     "battery_warn_soc": 40.0,
     "battery_error_soc": 20.0,
 }
