@@ -1,0 +1,18 @@
+# MPC settings. N and dt set the problem size (changing them rebuilds the problem);
+# limits and weights are solver parameters and can change between solves.
+
+horizon:
+  N: 30                     # steps
+  dt: 0.2                   # s
+
+limits:
+  tau_max: [50.0, 50.0, 25.0]   # X [N], Y [N], N [N m]; from the sim, later from thrusters + battery voltage
+  thrust_fraction: 0.7          # total thrust at most 70 % of all axes at full
+
+weights:                    # Bryson's rule: this much deviation "costs" 1
+  tol_cross_track: 0.5      # m
+  tol_speed: 0.1            # m/s
+  terminal_factor: 2.0      # weight of the last state relative to a stage
+
+solver:
+  print_level: 0            # ipopt verbosity (0 = silent)

@@ -1,0 +1,8 @@
+# Planar (surge, sway, yaw) vehicle parameters, currently taken from the sim.
+# Body frame FLU (REP-103).
+
+mass: 32.41                        # dry mass [kg]
+inertia_z: 11.48                   # rotational inertia about z [kg m^2]
+added_mass: [0.67, 4.86, 1.5]      # surge [kg], sway [kg], yaw [kg m^2]
+damping_linear: [17.0, 96.5, 85.9]       # surge, sway [N s/m], yaw [N m s/rad]
+damping_quadratic: [34.1, 193.1, 85.9]   # surge, sway [N s^2/m^2], yaw [N m s^2/rad^2]
