@@ -3,7 +3,7 @@
 Kept free of rclpy / ROS message imports so it can be unit-tested off-robot.
 """
 
-# Marczak (2007) speed of sound in PURE water at 1 atm, valid ~0-95 deg C [m/s].
+# Marczak (1997) speed of sound in PURE water at 1 atm, valid ~0-95 deg C [m/s].
 # c(T) = a0 + a1 T + a2 T^2 + a3 T^3 + a4 T^4 + a5 T^5
 _MARCZAK = (
     1.402385e3,

@@ -45,6 +45,7 @@ setup(
             "topic_rate_probe = ekf_localization_pkg.topic_rate_probe:main",
             "tf_rate_probe = ekf_localization_pkg.tf_rate_probe:main",
             "sbl_position_filter = ekf_localization_pkg.sbl_position_filter:main",
+            "sbl_corrected_fix = ekf_localization_pkg.sbl_corrected_fix:main",
         ],
     },
 )

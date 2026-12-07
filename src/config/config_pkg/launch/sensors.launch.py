@@ -78,7 +78,7 @@ def generate_launch_description():
     jetson_temperature_respawn_arg_value = LaunchConfiguration(
         "jetson_temperature_respawn", default="true"
     )
-    enable_water_sos_arg_value = LaunchConfiguration("enable_water_sos", default="false")
+    enable_water_sos_arg_value = LaunchConfiguration("enable_water_sos", default="true")
     water_sos_respawn_arg_value = LaunchConfiguration(
         "water_sos_respawn", default="true"
     )
@@ -195,6 +195,19 @@ def generate_launch_description():
         respawn=True,
         respawn_delay=2.0,
         condition=IfCondition(start_dual_gnss_heading_arg_value),
+    )
+
+    # Sound-speed corrected SBL fixes, always on (independent of sbl_mode / the EKF, NOT fused):
+    # /waterlinked_ugps/navsatfix_corrected (vendor fix rescaled) and /waterlinked_ugps/navsatfix_own (own range
+    # solve). Sound speed from water_sound_speed (/sensors/water/speed_of_sound_m_s).
+    sbl_corrected_fix_node = Node(
+        package="ekf_localization_pkg",
+        executable="sbl_corrected_fix",
+        name="sbl_corrected_fix",
+        output="screen",
+        respawn=True,
+        respawn_delay=2.0,
+        condition=IfCondition(LaunchConfiguration("start_sbl_corrected_fix", default="true")),
     )
 
     # Live check of the heading in use against the RTK course (minus the DVL crab angle) on straight
@@ -349,6 +362,11 @@ def generate_launch_description():
                 description="Start dual_gnss_heading: vehicle heading from the two RTK antennas (/gnss/heading).",
             ),
             DeclareLaunchArgument(
+                "start_sbl_corrected_fix",
+                default_value="true",
+                description="Start sbl_corrected_fix: sound-speed corrected SBL fixes (not fused).",
+            ),
+            DeclareLaunchArgument(
                 "start_ping_sonar",
                 default_value="false",
                 description=(
@@ -404,8 +422,11 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "enable_water_sos",
-                default_value="false",
-                description="Launch the water speed-of-sound node.",
+                default_value="true",
+                description=(
+                    "Start water_sound_speed: one sound speed (typed or Keller temperature) for the DVL "
+                    "(written to the driver) and the SBL correction."
+                ),
             ),
             DeclareLaunchArgument(
                 "water_sos_respawn",
@@ -477,6 +498,7 @@ def generate_launch_description():
             usb_cam_launch,
             uwgpsg2_launch,
             water_sos_launch,
+            sbl_corrected_fix_node,
             ping_sonar_node,
             jetson_temperature_node,
             bms_launch,

@@ -15,8 +15,8 @@ def _launch_setup(context, *args, **kwargs):
     return [
         Node(
             package="water_properties_pkg",
-            executable="water_sos_node",
-            name="water_sos_node",
+            executable="water_sound_speed",
+            name="water_sound_speed",
             output="screen",
             respawn=respawn,
             respawn_delay=respawn_delay,
