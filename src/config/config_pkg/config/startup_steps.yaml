@@ -74,7 +74,7 @@ steps:
 
   - id: rtk
     label: "3 · RTK"
-    hint: "GNSS antenna free; wait for RTK FIXED."
+    hint: "Both GNSS antennas free; wait for RTK FIXED on both receivers (rear + front)."
     requires: [system]
     checks: [rtk]
 
@@ -91,10 +91,24 @@ steps:
         cmd: ["ros2", "launch", "uwgpsg2_ros2_interface", "sbl_position_calibration.launch.py"]
 
   - id: dvl
-    label: "5 · DVL (in water)"
-    hint: "Vehicle in the water. On the DVL page: acoustics on, sound speed set from the water temperature."
+    label: "5 · Water + DVL"
+    hint: "Type the water temperature measured with the reference sensor (or switch to the Keller: used only after 60 s below 0.5 m). The sound speed goes to the DVL and the SBL correction. Then vehicle in the water: acoustics on."
     requires: [system]
-    checks: [dvl]
+    checks: [water, dvl]
+    actions:
+      - id: typed
+        label: "Use typed temperature"
+        kind: param
+        node: /water_sound_speed
+        params: {typed_temperature_c: "{temperature}", mode: "typed"}
+        args:
+          - {name: temperature, label: "°C", type: float, default: 4.0}
+      - id: keller
+        label: "Use Keller"
+        kind: param
+        node: /water_sound_speed
+        params: {mode: "keller"}
+        confirm: "Switch to the Keller temperature? It is used only after the vehicle has been 60 s below 0.5 m; until then the last value stays."
 
   - id: heading_cal
     label: "6 · Heading calibration"

@@ -279,6 +279,10 @@ class StartupManager(Node):
         if UBXNavPVT is not None:
             sub(UBXNavPVT, "/ubx_nav_pvt", self._keep("pvt"), sd)
             sub(UBXNavHPPosLLH, "/ubx_nav_hp_pos_llh", self._keep("hp"), sd)
+            # both receivers separately (the topics above are gnss_selector's choice)
+            sub(UBXNavPVT, "/gnss1/ubx_nav_pvt", self._keep("pvt_rear"), sd)
+            sub(UBXNavPVT, "/gnss2/ubx_nav_pvt", self._keep("pvt_front"), sd)
+        sub(String, "/gnss/selector_status", self._keep("gnss_sel", lambda m: json.loads(m.data)), LATCHED)
         if Dvl is not None:
             sub(Dvl, "/sensors/dvl/velocity", self._keep("dvl"), sd)
         if State is not None:
@@ -290,6 +294,7 @@ class StartupManager(Node):
         sub(String, "/imu_yaw_correction/calibration_result",
             self._keep("cal_result", lambda m: json.loads(m.data)), LATCHED)
         sub(String, "/sbl_quick_check/verdict", self._keep("sbl_verdict", lambda m: json.loads(m.data)), LATCHED)
+        sub(String, "/sensors/water/state", self._keep("water", lambda m: json.loads(m.data)), LATCHED)
         sub(String, "/mission_status", self._keep("mission_status", lambda m: m.data), 10)
 
     def _on_diagnostics(self, msg: DiagnosticArray):
@@ -638,11 +643,87 @@ def check_rtk(m):
         h_acc = float(hp.h_acc) * 1e-4
         rows.append(row("ok" if h_acc <= 0.05 else ("warn" if h_acc <= 0.5 else "fail"),
                         "h_acc", f"{h_acc * 100:.1f} cm"))
+    rows.append(gnss_selector_row(m))
+    rows.append(gnss_receiver_row(m, "pvt_rear", "rear (rx1)"))
+    rows.append(gnss_receiver_row(m, "pvt_front", "front (rx2)"))
     return rows
+
+
+CARR_NAMES = {0: "none", 1: "FLOAT", 2: "FIXED"}
+
+
+def gnss_receiver_row(m, key, label):
+    """One receiver on its own topic: silent -> fail, alive but not RTK FIXED -> warn."""
+    if not m._fresh(key, 3.0):
+        return row("fail", label, "no messages (receiver silent / driver not running)")
+    pvt = m.v[key]
+    carr = getattr(getattr(pvt, "carr_soln", None), "status", None)
+    sats = getattr(pvt, "num_sv", None)
+    return row("ok" if carr == 2 else "warn", label, f"RTK {CARR_NAMES.get(carr, str(carr))}, {sats} sats")
+
+
+def gnss_selector_row(m):
+    """Which receiver feeds /fix, /ubx_nav_pvt (gnss_selector)."""
+    if not m._fresh("gnss_sel", 5.0):
+        return row("fail", "active receiver", "no /gnss/selector_status (gnss_selector not running?)")
+    st = m.v["gnss_sel"]
+    active = st.get("active")
+    if active == "rear":
+        return row("ok", "active receiver", "rear (primary)")
+    if active == "front":
+        return row("warn", "active receiver", f"FRONT (failover: {st.get('reason', '?')})")
+    return row("fail", "active receiver", f"none ({st.get('reason', '?')})")
 
 
 def check_sbl_position(m):
     return [m.process_rows("sbl_position", "run", "topside position")]
+
+
+WATER_FRESH_S = 5.0
+
+
+def water_sound_speed(m):
+    """The water node's published sound speed (m/s) or None."""
+    if not m._fresh("water", WATER_FRESH_S):
+        return None
+    return (m.v.get("water") or {}).get("published_m_s")
+
+
+def dvl_sound_speed_row(dvl_sos, water_c):
+    """DVL sound speed vs the water node's value (the node writes it into the driver)."""
+    if dvl_sos is None:
+        return row("fail", "sound speed", "not reported by the DVL")
+    dvl_sos = float(dvl_sos)
+    if water_c is None:
+        if abs(dvl_sos - 1500.0) < 0.5:
+            return row("fail", "sound speed", f"{dvl_sos:.0f} m/s = driver default; set the water temperature above")
+        return row("warn", "sound speed", f"{dvl_sos:.0f} m/s (no water value to compare)")
+    if abs(dvl_sos - round(float(water_c))) <= 1.0:
+        return row("ok", "sound speed", f"{dvl_sos:.0f} m/s (water {float(water_c):.1f})")
+    return row("fail", "sound speed", f"DVL {dvl_sos:.0f} m/s ≠ water {float(water_c):.1f} m/s "
+                                      "(water_sound_speed rewrites it within ~10 s)")
+
+
+def check_water(m):
+    """Water temperature -> sound speed (typed or Keller), used by the DVL and the SBL correction."""
+    if not m._fresh("water", WATER_FRESH_S):
+        return [row("fail", "water", "no /sensors/water/state (water_sound_speed not running?)")]
+    w = m.v["water"]
+    mode, c, temp = w.get("mode"), w.get("sound_speed_m_s"), w.get("temperature_c")
+    if c is None:
+        rows = [row("fail", "sound speed", str(w.get("source", "no value")))]
+    else:
+        held = "held" in str(w.get("source", ""))
+        src = str(w.get("source", mode))
+        rows = [row("warn" if held else "ok", "sound speed", f"{c:.1f} m/s ← {temp:.2f} °C ({src})")]
+    if mode == "keller":
+        raw = w.get("keller_raw_c")
+        rows.append(row("idle", "Keller", (f"{raw:.2f} °C raw, " if raw is not None else "no reading, ")
+                        + f"in water {w.get('in_water_for_s', 0):.0f}/{w.get('settle_s', 0):.0f} s",
+                        advisory=True))
+    st = str(w.get("dvl_status", ""))
+    rows.append(row("ok" if st == "ok" else "warn", "DVL write", st or "—", advisory=True))
+    return rows
 
 
 def check_dvl(m):
@@ -662,9 +743,7 @@ def check_dvl(m):
         acoustic = bool(cfg.get("acoustic_enabled"))
         sos = cfg.get("speed_of_sound")
         rows.append(row("ok" if acoustic else "fail", "acoustics", "on" if acoustic else "OFF (DVL page)"))
-        rows.append(row("fail" if sos is None or abs(float(sos) - 1500.0) < 0.5 else "ok", "sound speed",
-                        f"{sos} m/s" + (" = default, set it on the DVL page" if sos is not None
-                                        and abs(float(sos) - 1500.0) < 0.5 else "")))
+        rows.append(dvl_sound_speed_row(sos, water_sound_speed(m)))
     if Dvl is not None:
         if not m._fresh("dvl"):
             rows.append(row("fail", "velocity", "no /sensors/dvl/velocity"))
@@ -786,7 +865,7 @@ def check_mission(m):
 
 CHECKS = {
     "bag": check_bag, "health": check_health, "gyro_bias": check_gyro_bias, "rtk": check_rtk,
-    "sbl_position": check_sbl_position, "dvl": check_dvl, "heading_cal": check_heading_cal,
+    "sbl_position": check_sbl_position, "water": check_water, "dvl": check_dvl, "heading_cal": check_heading_cal,
     "sbl_heading": check_sbl_heading, "sbl_check": check_sbl_check, "ekf": check_ekf,
     "extnav": check_extnav, "nav2": check_nav2, "mission": check_mission,
 }
