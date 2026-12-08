@@ -10,6 +10,9 @@ lat,lon,alt,up_down,delta_z_m,hold_s
 # either side of the line (6 at 146 deg ENU, 7 at 236 deg ENU). Use: off-axis station hold (6);
 # across dive / across surface mission 6 -> 3 -> 7 (two 23 m legs across the line of sight,
 # turn of about 45 deg at station 3).
+# Waypoints 8 and 9 (2026-12-02): two SHORE-PARALLEL points for the array-angle mission, 5 m lakeward of the
+# antenna on the line, 10 m to either side parallel to the shore (8 at 128 deg ENU, 9 at 254 deg ENU, both
+# 11.2 m from the antenna). Surface holds at 8 and 9 (RTK fixed); raw ranges fitted offline against RTK.
 47.3288821,8.5726119,453.0,0,,
 47.3288649,8.5724818,453.0,0,,
 47.3288478,8.5723517,453.0,0,,
@@ -17,3 +20,5 @@ lat,lon,alt,up_down,delta_z_m,hold_s
 47.3288135,8.5720915,453.0,0,,
 47.3290499,8.5724124,453.0,0,,
 47.3286758,8.5725197,453.0,0,,
+47.3289788,8.5726517,453.0,0,,
+47.3288025,8.5727022,453.0,0,,
