@@ -10,6 +10,12 @@ in base_link (TFs base_link -> gnss_link / gnss_link_2). Valid only when both re
 measured antenna distance matches the frames (an integrity check against a wrong fix). While the frames are blank
 (both 0.0) every epoch is published with valid = false, reason "antenna frames not set".
 
+TEMPORARY (assume_x_baseline, default false here, switched on in sensors.launch.py until the frames are measured):
+while the TF baseline is blank, assume both antennas on the vehicle's centre line, rear -> front along +x
+(baseline yaw 0), at an unknown distance in [assumed_baseline_min_m, assumed_baseline_max_m]. The measured
+distance is published in baseline_m (read it off and write it into gnss_antennas.yaml). As soon as the frames
+are filled in, the TF values are used and this assumption is ignored.
+
 Read-only for the rest of the system: nothing in the EKF uses it. imu_yaw_correction uses it as the reference of
 the manual heading calibration; the start-up panel shows it in step 6.
 """
@@ -53,6 +59,9 @@ class DualGnssHeading(Node):
         self.declare_parameter("baseline_tol_m", 0.05)
         self.declare_parameter("require_fixed", True)
         self.declare_parameter("stale_s", 2.0)
+        self.declare_parameter("assume_x_baseline", False)
+        self.declare_parameter("assumed_baseline_min_m", 0.4)
+        self.declare_parameter("assumed_baseline_max_m", 1.2)
 
         p = lambda n: self.get_parameter(n).value  # noqa: E731
         self.base_frame, self.rear_frame, self.front_frame = p("base_frame"), p("rear_frame"), p("front_frame")
@@ -60,6 +69,10 @@ class DualGnssHeading(Node):
         self.tol = float(p("baseline_tol_m"))
         self.require_fixed = bool(p("require_fixed"))
         self.stale_s = float(p("stale_s"))
+        self.assume_x = bool(p("assume_x_baseline"))
+        self.assumed_min = float(p("assumed_baseline_min_m"))
+        self.assumed_max = float(p("assumed_baseline_max_m"))
+        self._warned_assumed = False
 
         qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
         self.pub = self.create_publisher(GnssHeading, p("output_topic"), qos)
@@ -135,10 +148,19 @@ class DualGnssHeading(Node):
             self.pub.publish(msg)
             return
         length_exp, yaw_b = self.expected if self.expected is not None else (None, 0.0)
+        frames_blank = length_exp is None or length_exp < self.min_baseline
+        use_assumed = self.assume_x and frames_blank
+        if use_assumed:
+            yaw_b = 0.0  # TEMPORARY: rear -> front along +x on the centre line
+            if not self._warned_assumed:
+                self._warned_assumed = True
+                self.get_logger().warn(
+                    "antenna frames blank: TEMPORARY assumption rear -> front along +x on the centre line, "
+                    f"distance {self.assumed_min:.2f}-{self.assumed_max:.2f} m (fill gnss_antennas.yaml)")
         yaw, sigma, length = dm.vehicle_heading(hp_llh(rear), hp_llh(front), rear.h_acc * 1e-4,
                                                 front.h_acc * 1e-4, yaw_b)
         msg.baseline_m = length
-        msg.baseline_expected_m = length_exp if length_exp is not None else float("nan")
+        msg.baseline_expected_m = (length_exp if length_exp is not None and not use_assumed else float("nan"))
         msg.baseline_yaw_body_deg = math.degrees(yaw_b)
         if math.isfinite(yaw):
             msg.yaw_enu_rad = yaw
@@ -146,9 +168,14 @@ class DualGnssHeading(Node):
             msg.sigma_deg = sigma
         else:
             msg.yaw_enu_rad = msg.heading_compass_deg = msg.sigma_deg = float("nan")
-        msg.reason = dm.check_pair(msg.carr_soln_rear, msg.carr_soln_front, length, length_exp,
-                                   min_baseline_m=self.min_baseline, tol_m=self.tol,
-                                   require_fixed=self.require_fixed)
+        if use_assumed:
+            msg.reason = dm.check_pair_assumed(msg.carr_soln_rear, msg.carr_soln_front, length,
+                                               min_m=self.assumed_min, max_m=self.assumed_max,
+                                               require_fixed=self.require_fixed)
+        else:
+            msg.reason = dm.check_pair(msg.carr_soln_rear, msg.carr_soln_front, length, length_exp,
+                                       min_baseline_m=self.min_baseline, tol_m=self.tol,
+                                       require_fixed=self.require_fixed)
         if not msg.reason and not math.isfinite(yaw):
             msg.reason = "zero measured baseline"
         msg.valid = not msg.reason

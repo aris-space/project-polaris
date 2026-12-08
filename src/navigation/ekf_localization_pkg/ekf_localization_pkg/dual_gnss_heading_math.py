@@ -73,3 +73,20 @@ def check_pair(carr_rear, carr_front, length_m, expected_m, *, min_baseline_m=0.
         return (f"baseline mismatch: measured {length_m:.3f} m vs frames {expected_m:.3f} m "
                 f"(tolerance {tol_m:.3f} m)")
     return ""
+
+
+def check_pair_assumed(carr_rear, carr_front, length_m, *, min_m=0.4, max_m=1.2, require_fixed=True):
+    """TEMPORARY check while the antenna frames are not measured ('' = usable, otherwise the reason).
+
+    Assumes both antennas sit on the vehicle's centre line, rear -> front along +x (baseline yaw 0 in base_link),
+    with an unknown distance in [min_m, max_m]. Only the distance window replaces the frame-length integrity
+    check, so a wrong RTK fix is caught only if it moves the baseline out of that window.
+    """
+    if require_fixed and (carr_rear != 2 or carr_front != 2):
+        names = {0: "none", 1: "float", 2: "fixed"}
+        return (f"RTK not fixed on both receivers (rear {names.get(carr_rear, carr_rear)}, "
+                f"front {names.get(carr_front, carr_front)})")
+    if not min_m <= length_m <= max_m:
+        return (f"baseline {length_m:.3f} m outside the assumed {min_m:.2f}-{max_m:.2f} m "
+                f"(temporary frames: antennas on the centre line along x)")
+    return ""

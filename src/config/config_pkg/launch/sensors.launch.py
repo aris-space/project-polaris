@@ -192,6 +192,9 @@ def generate_launch_description():
         executable="dual_gnss_heading",
         name="dual_gnss_heading",
         output="screen",
+        # TEMPORARY until gnss_antennas.yaml is filled: antennas on the centre line, rear -> front along +x,
+        # 0.4-1.2 m apart. Ignored automatically once the frames are set.
+        parameters=[{"assume_x_baseline": True, "assumed_baseline_min_m": 0.4, "assumed_baseline_max_m": 1.2}],
         respawn=True,
         respawn_delay=2.0,
         condition=IfCondition(start_dual_gnss_heading_arg_value),

@@ -4,6 +4,10 @@
 # TODO (Gleb): fill in the measured / CAD values. While both are 0.0 the dual-antenna heading
 # (/gnss/heading, dual_gnss_heading) reports "antenna frames not set" and the heading calibration
 # (imu_yaw_correction, heading_source auto) falls back to the drive-a-line course method.
+# TEMPORARY (2026-12-08): sensors.launch.py starts dual_gnss_heading with assume_x_baseline = true, so while
+# these are blank it assumes both antennas on the centre line, rear -> front along +x, 0.4-1.2 m apart, and
+# publishes the heading anyway. The measured distance is in /gnss/heading baseline_m. Once filled, the values
+# here are used and the assumption is ignored.
 #
 # rear  = receiver 1 on the M.2 (USB, ublox_dgnss, topics /fix, /ubx_nav_*), frame gnss_link
 # front = receiver 2 on the UART bridge (ubx_serial_gnss, topics /gnss2/*),    frame gnss_link_2

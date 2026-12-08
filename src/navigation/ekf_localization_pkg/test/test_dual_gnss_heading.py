@@ -75,3 +75,22 @@ def test_zero_baseline():
 def test_enu_delta_antimeridian_wrap():
     e, n = dm.enu_delta(0.0, 179.99999, 0.0, 0.0, -179.99999)
     assert e == pytest.approx(2 * 1e-5 * math.pi / 180 * dm.WGS84_A, rel=1e-6) and n == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("yaw_deg", [0.0, 63.0, -150.0])
+@pytest.mark.parametrize("half", [0.25, 0.4, 0.5])  # antenna distance 0.5 / 0.8 / 1.0 m
+def test_assumed_x_baseline(yaw_deg, half):
+    # Temporary mode: frames unknown, antennas on the centre line along x -> baseline yaw 0, any length in window.
+    rear, front = antennas(yaw_deg, (-half, 0.0), (half, 0.0))
+    yaw, _, meas = dm.vehicle_heading(rear, front, 0.014, 0.014, 0.0)
+    assert math.degrees(dm.wrap_pi(yaw - math.radians(yaw_deg))) == pytest.approx(0.0, abs=1e-4)
+    assert meas == pytest.approx(2 * half, abs=1e-4)
+    assert dm.check_pair_assumed(2, 2, meas) == ""
+
+
+def test_check_pair_assumed_reasons():
+    assert dm.check_pair_assumed(2, 2, 0.8) == ""
+    assert "RTK not fixed" in dm.check_pair_assumed(1, 2, 0.8)
+    assert "outside the assumed" in dm.check_pair_assumed(2, 2, 0.2)
+    assert "outside the assumed" in dm.check_pair_assumed(2, 2, 1.6)
+    assert dm.check_pair_assumed(1, 1, 0.8, require_fixed=False) == ""

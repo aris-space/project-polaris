@@ -766,7 +766,9 @@ def check_gnss_heading(m):
     if h.valid:
         return row("ok", "GNSS heading (info)",
                    f"{h.heading_compass_deg:.1f}° ±{h.sigma_deg:.1f}° · baseline {h.baseline_m:.3f} m "
-                   f"(frames {h.baseline_expected_m:.3f} m) · {rtk}", advisory=True)
+                   + (f"(frames {h.baseline_expected_m:.3f} m)" if math.isfinite(h.baseline_expected_m)
+                      else "(TEMPORARY: frames assumed along x)")
+                   + f" · {rtk}", advisory=True)
     return row("warn", "GNSS heading (info)", f"not valid: {h.reason} — calibration uses the course method",
                advisory=True)
 
