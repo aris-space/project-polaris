@@ -9,6 +9,11 @@
 
   <!-- casadi: no rosdep key, installed in the Docker image; skipped via ROSDEP_SKIP_KEYS in entrypoint.sh.
        acados (acados_template) gets added the same way once the code uses it. -->
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
   <exec_depend>casadi</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
