@@ -240,8 +240,11 @@ class _CmdVelTracker:
 
       Twist seen within _CMD_VEL_FRESH_SEC                -> OK
       no recent Twist AND not all Nav2 nodes active       -> WARN (stack not active)
-      no recent Twist AND all Nav2 nodes active           -> ERROR (stack
+      no recent Twist, all Nav2 nodes active, goal running -> ERROR (stack
         active but no cmd_vel — controller is wedged or unable to publish)
+      no recent Twist, all Nav2 nodes active, no goal     -> OK (idle; nothing
+        to follow, so no cmd_vel is expected — was a false ERROR before
+        2026-12-08 and made a successful activation look failed)
 
     Rate (Hz) is computed from a small ring buffer of arrival timestamps so
     the OK row gives the operator a quick at-a-glance throughput readout.
@@ -267,21 +270,21 @@ class _CmdVelTracker:
             return None
         return (len(self.timestamps) - 1) / span
 
-    def level(self, nav2_all_active: bool) -> int:
+    def level(self, nav2_all_active: bool, goal_running: bool = True) -> int:
         if self._is_fresh():
             return DiagnosticStatus.OK
         if nav2_all_active:
-            return DiagnosticStatus.ERROR
+            return DiagnosticStatus.ERROR if goal_running else DiagnosticStatus.OK
         return DiagnosticStatus.WARN
 
-    def label(self, nav2_all_active: bool) -> str:
+    def label(self, nav2_all_active: bool, goal_running: bool = True) -> str:
         if self._is_fresh():
             rate = self._rate_hz()
             if rate is None:
                 return 'publishing'
             return f'publishing ({rate:.1f} Hz)'
         if nav2_all_active:
-            return 'stack active but no cmd_vel'
+            return 'stack active but no cmd_vel' if goal_running else 'idle (active, no goal running)'
         return 'waiting (stack not active)'
 
 
@@ -306,6 +309,10 @@ class _GoalStatusTracker:
             key=lambda s: (s.goal_info.stamp.sec, s.goal_info.stamp.nanosec),
         )
         self.last_status = latest.status
+
+    def running(self) -> bool:
+        """A goal is accepted / executing (only then cmd_vel is expected)."""
+        return self.last_status in (GoalStatus.STATUS_ACCEPTED, GoalStatus.STATUS_EXECUTING)
 
     def label(self) -> str:
         if self.last_status is None:
@@ -444,8 +451,9 @@ class Nav2LifecycleDiagnostics(Node):
             worst_level = loader_level
             worst_node = (_MISSION_LOADER_KEY, loader_label)
 
-        cmd_vel_level = self._cmd_vel.level(nav2_all_active)
-        cmd_vel_label = self._cmd_vel.label(nav2_all_active)
+        goal_running = self._goal_status.running()
+        cmd_vel_level = self._cmd_vel.level(nav2_all_active, goal_running)
+        cmd_vel_label = self._cmd_vel.label(nav2_all_active, goal_running)
         cmd_vel_row = KeyValue(key=_CMD_VEL_KEY, value=cmd_vel_label)
         if cmd_vel_level == DiagnosticStatus.OK:
             active_count += 1
