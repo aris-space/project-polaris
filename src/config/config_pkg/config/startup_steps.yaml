@@ -217,7 +217,7 @@ steps:
         long_running: true
         cmd: ["ros2", "run", "autonomy_bringup_pkg", "go_to_waypoint", "--index", "{index}"]
         args:
-          - {name: index, label: "waypoint", type: choice, default: "1", choices: ["1", "2", "3", "4", "5", "6", "7"]}
+          - {name: index, label: "waypoint", type: choice, default: "1", choices: ["1", "2", "3", "4", "5", "6", "7", "8", "9"]}
         confirm: "Arm and switch to GUIDED, then go to the waypoint?"
       - id: manual
         label: "Stop → MANUAL"
