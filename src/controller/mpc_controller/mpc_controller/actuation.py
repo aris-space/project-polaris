@@ -129,24 +129,24 @@ class Actuation:
             self.curves[m] = ThrusterCurve(Path(curves_dir) / name) if name else None
 
         # Allocation B (FLU) for the planar motors: tau = B f.
-        # Derived from the mixer: forward/lateral factors are the thrust direction (here +-1),
-        # sway and yaw flip sign from ArduSub's body frame FRD (+right, +CW) to FLU (+left, +CCW),
-        # and the normalized yaw factors scale the measured lever arm.
+        # Thrust direction from the mixer's forward/lateral factors (here +-1); lateral flips sign from
+        # ArduSub's body frame FRD (+right) to FLU (+left). Yaw moment N = x * Fy from the measured
+        # position of each lateral thruster (the mixer's yaw factors do not match the geometry).
+        # Thrusters without a lateral component are assumed on the centre line (no yaw moment).
         # (Heave would not flip: ArduSub's throttle is +up, unlike FRD z. Not part of planar B.)
-        d = cfg.get("yaw_lever_arm_m")
-        self.B = None
-        if d is not None:
-            col = {axis: i for i, axis in enumerate(MIXER_AXES)}
-            rows = [self.M[self.motors.index(m)] for m in self.planar]
-            self.B = np.array([
-                [r[col["forward"]] for r in rows],          # X
-                [0.0 - r[col["lateral"]] for r in rows],    # Y  (0.0 - x avoids printing -0.0)
-                [0.0 - r[col["yaw"]] * d for r in rows],    # N
-            ])
+        col = {axis: i for i, axis in enumerate(MIXER_AXES)}
+        rows = [self.M[self.motors.index(m)] for m in self.planar]
+        fx = [r[col["forward"]] for r in rows]
+        fy = [0.0 - r[col["lateral"]] for r in rows]       # 0.0 - x avoids printing -0.0
+        lateral_x = cfg.get("lateral_x_m") or {}
+        lateral = [m for m, f in zip(self.planar, fy) if f != 0.0]
 
-        self.missing = []
-        if self.B is None:
-            self.missing.append("yaw_lever_arm_m in thrusters.yaml")
+        self.missing = [f"lateral_x_m for motor {m} in thrusters.yaml" for m in lateral if m not in lateral_x]
+        self.B = None
+        if not self.missing:
+            n = [lateral_x[m] * f if f != 0.0 else 0.0 for m, f in zip(self.planar, fy)]
+            self.B = np.array([fx, fy, n])
+
         for m in self.planar:
             if self.curves[m] is None:
                 self.missing.append(f"thrust curve for motor {m}")
