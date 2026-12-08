@@ -222,7 +222,7 @@ class StartupManager(Node):
         default_cfg = os.path.join(get_package_share_directory("config_pkg"), "config", "startup_steps.yaml")
         self.declare_parameter("steps_file", default_cfg)
         self.declare_parameter("log_dir", os.path.join(Logs.ROSBAG_DIR, "startup_logs"))
-        self.declare_parameter("dvl_get_config_service", "/sensors/dvl_a50/get_config")
+        self.declare_parameter("dvl_get_config_service", "/sensors/get_config")  # driver ns-relative service
         with open(str(self.get_parameter("steps_file").value), encoding="utf-8") as f:
             self.steps = yaml.safe_load(f)["steps"]
         self.log_dir = os.path.join(str(self.get_parameter("log_dir").value),

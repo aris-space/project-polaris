@@ -13,7 +13,8 @@ c = Marczak (1997) fresh water. Outputs:
   /sensors/water/speed_of_sound_m_s  Float64, latched — read by sbl_position_filter and sbl_corrected_fix
   /sensors/water/state               String (JSON) — start-up panel; includes a temperature-vs-depth table of the
                                      settled Keller samples (logged for later analysis, not used for c)
-DVL: every ``dvl_check_period_s`` the DVL's value is read back with ``<dvl_node>/get_config``; if it differs from
+DVL: every ``dvl_check_period_s`` the DVL's value is read back with ``dvl_get_config_service`` (/sensors/get_config:
+the driver names its services relative to its NAMESPACE, like its topics /sensors/dvl/*); if it differs from
 round(c) by more than ``dvl_tolerance_mps`` the driver parameter ``speed_of_sound`` is set (the driver sends it to
 the DVL at once). This also repairs a driver restart (the driver writes its own parameter at configure).
 No depth / path averaging (decided 2026-12-04: the Keller lag would show up as fake layers).
@@ -58,7 +59,8 @@ class WaterSoundSpeed(Node):
         P("sos_topic", "/sensors/water/speed_of_sound_m_s")
         P("state_topic", "/sensors/water/state")
         P("write_dvl", True)
-        P("dvl_node", "/sensors/dvl_a50")
+        P("dvl_node", "/sensors/dvl_a50")  # node name -> parameter service <dvl_node>/set_parameters
+        P("dvl_get_config_service", "/sensors/get_config")  # driver service, relative to its namespace
         P("dvl_tolerance_mps", 1.0)
         P("dvl_check_period_s", 10.0)
         P("profile_bin_m", 0.25)
@@ -91,7 +93,8 @@ class WaterSoundSpeed(Node):
                              reliability=ReliabilityPolicy.RELIABLE)
         self.pub_c = self.create_publisher(Float64, str(g("sos_topic")), latched)
         self.pub_state = self.create_publisher(String, str(g("state_topic")), latched)
-        self.cli_get = self.create_client(Trigger, self.dvl_node + "/get_config")
+        self.get_config_name = str(g("dvl_get_config_service"))
+        self.cli_get = self.create_client(Trigger, self.get_config_name)
         self.cli_set = self.create_client(SetParameters, self.dvl_node + "/set_parameters")
         self.create_timer(1.0, self._tick)
         self.create_timer(float(g("dvl_check_period_s")), self._check_dvl)
@@ -180,7 +183,7 @@ class WaterSoundSpeed(Node):
         if not self.write_dvl or self._dvl_busy:
             return
         if not self.cli_get.service_is_ready():
-            self.dvl_c, self.dvl_status = None, f"no {self.dvl_node}/get_config (DVL driver not active)"
+            self.dvl_c, self.dvl_status = None, f"no {self.get_config_name} (DVL driver not running / not activated)"
             return
         self._dvl_busy = True
         fut = self.cli_get.call_async(Trigger.Request())
