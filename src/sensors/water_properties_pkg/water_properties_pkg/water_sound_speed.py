@@ -183,7 +183,10 @@ class WaterSoundSpeed(Node):
         if not self.write_dvl or self._dvl_busy:
             return
         if not self.cli_get.service_is_ready():
-            self.dvl_c, self.dvl_status = None, f"no {self.get_config_name} (DVL driver not running / not activated)"
+            self.dvl_c = None
+            if self._blind_write(f"no {self.get_config_name}"):
+                return
+            self.dvl_status = f"no {self.get_config_name} (DVL driver not running / not activated)"
             return
         self._dvl_busy = True
         fut = self.cli_get.call_async(Trigger.Request())
@@ -194,8 +197,10 @@ class WaterSoundSpeed(Node):
             res = fut.result()
             self.dvl_c = parse_dvl_sound_speed(res.message) if res.success else None
             if self.dvl_c is None:
-                self.dvl_status = f"get_config failed: {res.message[:120]}"
                 self._dvl_busy = False
+                if self._blind_write("get_config not answering"):
+                    return
+                self.dvl_status = f"get_config failed: {res.message[:120]}"
                 return
             target = self.published_c
             if target is None:
@@ -220,7 +225,22 @@ class WaterSoundSpeed(Node):
             self.dvl_status = f"get_config error: {exc}"
         self._dvl_busy = False
 
-    def _write_dvl(self, value: int) -> None:
+    def _blind_write(self, why: str) -> bool:
+        """get_config unusable (old driver sent its commands as a JSON array -> never answered): write without
+        read-back, once per new value. True if a write was started or the value is already written."""
+        target = self.published_c
+        if target is None or not self.cli_set.service_is_ready():
+            return False
+        value = int(round(target))
+        # No read-back -> re-write every 60 s, so a driver restart (back to 1500) is covered within a minute.
+        if self._written_value == value and self.dvl_last_write and self._now() - self.dvl_last_write < 60.0:
+            self.dvl_status = f"written {value} m/s (unverified: {why})"
+            return True
+        self._dvl_busy = True
+        self._write_dvl(value, unverified=why)
+        return True
+
+    def _write_dvl(self, value: int, unverified: str = "") -> None:
         if not self.cli_set.service_is_ready():
             self.dvl_status = f"no {self.dvl_node}/set_parameters"
             self._dvl_busy = False
@@ -240,7 +260,8 @@ class WaterSoundSpeed(Node):
                         self._unchanged_after_write = 0
                     self._written_value = value
                     self.dvl_last_write = self._now()
-                    self.dvl_status = f"written {value} m/s, verifying at the next check"
+                    self.dvl_status = (f"written {value} m/s (unverified: {unverified})" if unverified
+                                       else f"written {value} m/s, verifying at the next check")
                 else:
                     self.dvl_status = f"driver refused: {r.reason}"
             except Exception as exc:  # noqa: BLE001
