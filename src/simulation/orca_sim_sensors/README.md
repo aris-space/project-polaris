@@ -16,6 +16,7 @@ Simulation-only: built in the `:sim` image and never on the Jetson.
 | Depth | Blue Robotics Bar30 (Pixhawk baro 2) | ArduSub SITL (`cfg/sub.parm`) | `/pixhawk/scaled_pressure` via `mavlink_publisher` | `pressure_z_ned_to_pose` → both EKFs; ArduSub depth hold |
 | GNSS | u-blox X20P RTK | `sim_gnss_node` | `/fix`, `/ubx_nav_hp_pos_llh` | selector → `/gps/selected` → `gnss_datum_watchdog`, global EKF |
 | SBL | Water Linked Underwater GPS G2 | `sim_sbl_node` | `/waterlinked_ugps/locator_position_global`, `/waterlinked_ugps/locator_acoustic_quality` | `to_navsatfix_translator` → selector → global EKF |
+| Battery | 6S pack via `bms_pkg/bms_node` | `sim_battery_node` | `battery/state` (voltage at 0.1 V, falling linearly 25.2 → 21.0 V, default 0.1 V per 3 min) | actuation node of `mpc_controller` (thrust table per voltage) |
 
 Plus `ekf_truth_error`, which compares the EKFs against ground truth (see [below](#ekf-vs-ground-truth)).
 

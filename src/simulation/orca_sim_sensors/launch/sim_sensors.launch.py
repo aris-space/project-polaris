@@ -86,5 +86,8 @@ def generate_launch_description():
                  name='sim_top_ultrasonic_node',
                  parameters=[{'world_file': LaunchConfiguration('world_file')}],
                  output='screen'),
+            # 6S pack draining linearly on battery/state (stands in for bms_node)
+            Node(package='orca_sim_sensors', executable='sim_battery_node',
+                 name='sim_battery_node', output='screen'),
         ]),
     ])
