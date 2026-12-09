@@ -16,6 +16,7 @@ find_package(std_msgs REQUIRED)
 find_package(builtin_interfaces REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/Distance.msg"
+  "msg/MpcDebug.msg"
   "msg/Profile.msg"
   "msg/SblRaw.msg"
   "msg/SblReceiverConfig.msg"

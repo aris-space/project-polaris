@@ -38,6 +38,14 @@ PID_PARAM_MAP = {
     "tuning/vel_xy_i": "PSC_VELXY_I",
     "tuning/vel_xy_d": "PSC_VELXY_D",
     "tuning/vel_xy_ff": "PSC_VELXY_FF",
+    # --- ArduSub flags (set by mode_control on MPC mode entry/exit) ---
+    # SBZ_* and AHLD_MANYW come from the custom ArduSub build, not stock; if absent
+    # on the FC they fetch as 9999.0 and writes are silently ignored by the FC.
+    # Integer flags: set from ROS as 1.0 / 0.0 (params are declared as double).
+    "ardusub/js_gain_default": "JS_GAIN_DEFAULT",
+    "ardusub/sbz_man_yaw": "SBZ_MAN_YAW",
+    "ardusub/sbz_man_pitch": "SBZ_MAN_PITCH",
+    "ardusub/ahld_manyw": "AHLD_MANYW",  # manual yaw in ALT_HOLD (integer flag: 1.0/0.0)
 }
 
 

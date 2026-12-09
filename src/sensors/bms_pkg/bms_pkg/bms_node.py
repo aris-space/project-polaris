@@ -2,14 +2,16 @@ import rclpy
 from rclpy.node import Node
 from dalybms import DalyBMS
 from diagnostic_msgs.msg import DiagnosticStatus, KeyValue, DiagnosticArray
+from sensor_msgs.msg import BatteryState
 from rcl_interfaces.msg import SetParametersResult
 
 
 DEFAULT_THRESHOLDS = {
     "battery_warn_current": -20.0,
     "battery_error_current": -30.0,
-    "battery_warn_voltage": 14.0,
-    "battery_error_voltage": 13.0,
+    # 6S pack, undervoltage cutoff at 21 V (3.5 V/cell)
+    "battery_warn_voltage": 22.0,
+    "battery_error_voltage": 21.5,
     "battery_warn_soc": 40.0,
     "battery_error_soc": 20.0,
 }
@@ -32,6 +34,11 @@ class BMSNode(Node):
         self.diagnostic_publisher = self.create_publisher(
             DiagnosticArray, "diagnostics", 10
         )
+        # Numeric battery state for controllers (e.g. MPC thrust table).
+        self.battery_state_publisher = self.create_publisher(
+            BatteryState, "battery/state", 10
+        )
+        self._last_valid_battery_state = None
         self.timer = self.create_timer(1.0, self.timer_callback)
 
     def _on_param_change(self, params):
@@ -123,6 +130,22 @@ class BMSNode(Node):
         diag_msg.status.append(status_pct)
 
         self.diagnostic_publisher.publish(diag_msg)
+        self.publish_battery_state(voltage, current, soc_pct)
+
+    def publish_battery_state(self, voltage, current, soc_pct):
+        """Publish BatteryState. A 0 V reading (missing BMS data) is replaced by the
+        last valid message, which keeps its original stamp so its age stays visible."""
+        if voltage > 0.0:
+            msg = BatteryState()
+            msg.header.stamp = self.get_clock().now().to_msg()
+            msg.voltage = voltage
+            msg.current = current  # negative = discharging
+            msg.percentage = soc_pct / 100.0
+            msg.present = True
+            self._last_valid_battery_state = msg
+        elif self._last_valid_battery_state is None:
+            return  # no valid reading yet
+        self.battery_state_publisher.publish(self._last_valid_battery_state)
 
 
 def main(args=None):

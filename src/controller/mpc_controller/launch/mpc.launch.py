@@ -1,0 +1,48 @@
+"""
+Planar MPC chain: dummy path -> mpc_node -> mpc/planar/wrench -> actuation_node -> /pixhawk/manual_control.
+
+  ros2 launch mpc_controller mpc.launch.py                       # S-curve dummy path, v_ref 0.3 m/s
+  ros2 launch mpc_controller mpc.launch.py path:=lawnmower v_ref:=0.4
+  ros2 launch mpc_controller mpc.launch.py dummy_path:=false     # path from elsewhere on mpc/path
+  ros2 launch mpc_controller mpc.launch.py actuation:=false      # MPC only (watch mpc/planar/*)
+
+The dummy path starts at (start_x, start_y, start_yaw) in map; put it where the vehicle is.
+"""
+
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+
+def generate_launch_description():
+    arg = LaunchConfiguration
+    args = [
+        DeclareLaunchArgument("dummy_path", default_value="true", description="Start the dummy path publisher"),
+        DeclareLaunchArgument("path", default_value="scurve", description="line, scurve, lawnmower or csv"),
+        DeclareLaunchArgument("csv_file", default_value="", description="x, y per line, for path:=csv"),
+        DeclareLaunchArgument("start_x", default_value="0.0"),
+        DeclareLaunchArgument("start_y", default_value="0.0"),
+        DeclareLaunchArgument("start_yaw", default_value="0.0"),
+        DeclareLaunchArgument("v_ref", default_value="0.3", description="Constant speed reference [m/s]"),
+        DeclareLaunchArgument("actuation", default_value="true", description="Start the actuation node"),
+    ]
+    num = lambda name: ParameterValue(arg(name), value_type=float)  # noqa: E731
+    return LaunchDescription(args + [
+        Node(
+            package="mpc_controller", executable="dummy_path_node", name="dummy_path_node", output="screen",
+            condition=IfCondition(arg("dummy_path")),
+            parameters=[{"shape": arg("path"), "csv_file": arg("csv_file"),
+                         "start_x": num("start_x"), "start_y": num("start_y"), "start_yaw": num("start_yaw")}],
+        ),
+        Node(
+            package="mpc_controller", executable="mpc_node", name="mpc_node", output="screen",
+            parameters=[{"v_ref": num("v_ref")}],
+        ),
+        Node(
+            package="mpc_controller", executable="actuation_node", name="actuation_node", output="screen",
+            condition=IfCondition(arg("actuation")),
+        ),
+    ])

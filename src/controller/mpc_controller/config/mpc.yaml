@@ -1,0 +1,38 @@
+# Planar MPCC settings (see mpc_controller/mpc.py for the formulation).
+# dt, the horizon, the limits on v_theta and the path grid set the problem structure (changing
+# them rebuilds the problem); weights, tau_max and the map -> odom transform are solver
+# parameters and can change between solves.
+
+# dt is the one rate setting: the MPC solves once per dt (1 / dt Hz), the model step and the
+# warm-start shift use it, the number of steps is N = time / dt, and the actuation node's watchdog
+# is a number of dt periods. For 10 Hz set dt: 0.1 (N doubles, so each solve takes longer).
+horizon:
+  dt: 0.2                   # s, control period and model step
+  time: 6.0                 # s, prediction horizon (N = time / dt = 30 steps at dt 0.2)
+
+limits:
+  tau_max: [50.0, 50.0, 25.0]   # X [N], Y [N], N [N m]; from the sim, later from thrusters + battery voltage
+  thrust_fraction: 0.7          # total thrust at most 70 % of all axes at full
+  v_theta_max: 1.0              # m/s, largest progress speed (reference point along the path)
+
+# Weights by Bryson's rule: a deviation of tol costs 1, the same as full thrust on one axis.
+# null switches a term off (weight 0). progress_reward is Liniger's gamma (a weight, not a tolerance).
+weights:
+  tol_contouring: 0.3       # m, sideways distance from the path
+  tol_lag: 0.05             # m, keep theta at the projection (small tol = large q_l, Liniger)
+  tol_heading: 0.17         # sin of the heading error, ~10 deg
+  tol_speed: 0.1            # m/s, speed along the path vs v_ref: this drives the vehicle forward
+  tol_normal_speed: null    # m/s, speed across the path (damping of e_c); off for now
+  tol_progress_speed: null  # m/s, v_theta vs v_ref; off for now
+  progress_reward: 0.0      # gamma in - gamma * v_theta; off for now
+  terminal_factor: 2.0      # weight of the last stage's path errors relative to a stage
+
+path:
+  grid_step: 0.05           # m, sampling of the path for the solver's interpolants
+  window_back: 1.0          # m, projection window behind the last theta (see path.project)
+  window_ahead: 3.0         # m, ... and ahead of it
+  stop_distance: 1.5        # m, v_ref ramps linearly to 0 over the last metres of the path
+
+solver:
+  print_level: 0            # ipopt verbosity (0 = silent)
+  max_iter: 100

@@ -1,0 +1,28 @@
+# Thruster setup. Motor numbers = ArduSub MOT_n.
+#
+# mixer: factors from SUB_FRAME_CUSTOM in the ArduSub fork (AP_Motors6DOF), in add_motor_raw_6dof order
+#        [roll, pitch, yaw, throttle, forward, lateral]. ArduSub body frame FRD (+lateral = right,
+#        +yaw = CW), except throttle: +up.
+#        Thruster directions / reversal still to be verified on the vehicle.
+# curve: thrust table in config/thrusters/ (null = no curve yet).
+#        PLACEHOLDER: T500 table for all motors until each thruster's curve is known.
+
+motors:
+  1: {mixer: [0.0, 0.0, 0.0, 0.0, 1.0, 0.0], curve: t500_force_vs_voltage.csv}  # forward (surge)
+  2: {mixer: [0.0, 0.0, 0.775, 0.0, 0.0, -1.0], curve: t500_force_vs_voltage.csv}  # lateral, back
+  3: {mixer: [1.0, -0.833, 0.0, 0.6, 0.0, 0.0], curve: t500_force_vs_voltage.csv}  # vertical, left
+  4: {mixer: [-1.0, -0.833, 0.0, 0.6, 0.0, 0.0], curve: t500_force_vs_voltage.csv}  # vertical, right
+  5: {mixer: [0.0, 1.0, 0.0, 1.0, 0.0, 0.0], curve: t500_force_vs_voltage.csv}  # vertical, front
+  6: {mixer: [0.0, 0.0, -1.0, 0.0, 0.0, -1.0], curve: t500_force_vs_voltage.csv}  # lateral, front
+
+# Motors driven by the planar MPC (surge, sway, yaw). The other motors get neutral.
+planar_motors: [1, 2, 6]
+
+# Longitudinal position of the lateral thrusters relative to the centre of mass [m], FLU (+ = forward).
+# Gives their yaw lever arms. The surge thruster (MOT_1) is assumed on the centre line (no yaw moment).
+#
+# PLACEHOLDER, to be measured on the current (short-tube) vehicle:
+#   MOT_6 (front): 0.736 = CAD, but from the older long-tube model.
+#   MOT_2 (back):  0.775 x 0.736 = 0.570, so the ratio matches the current firmware mixer (yaw 0.775 : 1),
+#                  which was set for the short tube.
+lateral_x_m: {6: 0.736, 2: -0.570}
