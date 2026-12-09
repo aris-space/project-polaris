@@ -6,10 +6,10 @@ Use it to check a planner output at a glance before it goes to the controller:
   - top left:     the planner points and the fitted path, with tangent t (blue) and
                   left normal n (orange) every --arrow-step metres
   - top right:    curvature kappa(theta) over arc length (+ = turning left)
-  - bottom left:  heading phi(theta), unwrapped, so the net yaw over the path can be read off
+  - bottom left:  heading phi(theta), unwrapped
   - bottom right: v_ref(theta)
 It also prints the diagnostics: length, unit-speed error (how exactly theta is arc length),
-max |kappa| and the net heading change (should be 0 for the planner's zero-net-yaw paths).
+and max |kappa|.
 
 Input: a CSV with columns x, y and optionally v (header line allowed, '#' comments ignored),
 or one of the built-in demo paths.
@@ -104,13 +104,11 @@ def main():
     theta = np.linspace(0.0, path.length, max(200, int(path.length / 0.005)))
     p = path.position(theta)
     phi = np.unwrap(path.heading(theta))
-    net_yaw = np.degrees(path.net_heading_change)
 
     print(f"points:              {len(points)} ({segments}, end condition {args.end})")
     print(f"length:              {path.length:.4f} m")
     print(f"unit-speed error:    {path.unit_speed_error:.2e}")
     print(f"max |kappa|:         {path.max_abs_curvature:.3f} 1/m")
-    print(f"net heading change:  {net_yaw:+.2f} deg")
 
     fig, ax = plt.subplots(2, 2, figsize=(12, 8))
 
@@ -145,7 +143,7 @@ def main():
     a.plot(theta, np.degrees(phi), "k-", lw=1)
     a.set_xlabel("theta [m]")
     a.set_ylabel("phi [deg]")
-    a.set_title(f"Heading, unwrapped (net change {net_yaw:+.1f} deg)")
+    a.set_title("Heading, unwrapped")
     a.grid(alpha=0.3)
 
     a = ax[1, 1]

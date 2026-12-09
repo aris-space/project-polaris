@@ -92,7 +92,6 @@ def test_smooth_planner_arc_keeps_its_curvature():
     every = np.linspace(0.0, path.length, 80)
     assert np.allclose(path.curvature(every), 1 / R, rtol=0.02)
     assert path.heading(0.0) == pytest.approx(0.0, abs=1e-3)
-    assert path.net_heading_change == pytest.approx(np.pi / 2, abs=1e-3)
     cw = ArcLengthPath.from_points(_arc_points(R, np.pi / 2, 0.2, clockwise=True))
     assert np.allclose(cw.curvature(every), -1 / R, rtol=0.02)
 
@@ -110,16 +109,6 @@ def test_end_conditions_on_a_curved_end():
     assert clamped.curvature(0.0) == pytest.approx(0.5, rel=0.02)
     with pytest.raises(ValueError):
         ArcLengthPath.from_points(pts, end="clamped")              # tangents missing
-
-
-def test_net_heading_change_of_an_s_curve():
-    """Left arc then right arc: zero net yaw (what the planner enforces for the tether)."""
-    a = _arc_points(3.0, 0.8, 0.1)
-    b = _arc_points(3.0, 0.8, 0.1, clockwise=True)
-    c, s = np.cos(0.8), np.sin(0.8)
-    b = b @ np.array([[c, s], [-s, c]]) + a[-1]                   # rotate by +0.8 rad, attach
-    path = ArcLengthPath.from_points(np.vstack([a, b[1:]]))
-    assert path.net_heading_change == pytest.approx(0.0, abs=1e-3)
 
 
 def test_straight_sampling_of_a_curve_spikes_the_curvature():

@@ -357,10 +357,6 @@ class ArcLengthPath:
         speed = np.hypot(sx(fine, 1), sy(fine, 1))
         self.unit_speed_error = float(np.max(np.abs(speed - 1.0)))   # how exactly theta = arc length
         self.max_abs_curvature = float(np.max(np.abs(self.curvature(fine))))   # [1/m], from the plan
-        # Total turning of the path [rad] = heading at the end - heading at the start, counting
-        # full turns (unwrapped). The planner enforces zero net yaw (tether twist), so this should
-        # be about 0 for its paths; a value near +-2 pi means the fit winds the path once more.
-        self.net_heading_change = float(np.diff(np.unwrap(self.heading(fine))[[0, -1]])[0])
 
     # --- Build -----------------------------------------------------------------------------
 
