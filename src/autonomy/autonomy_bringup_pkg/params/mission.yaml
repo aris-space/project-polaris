@@ -1,0 +1,20 @@
+# Mission selection for autonomy.launch.py.
+#
+# Loaded into both mission_waypoint_loader (Nav2 waypoints) and
+# mission_waypoints_publisher (Foxglove map), so they always show the same mission.
+#
+# mission_csv: a bare filename is resolved against share/autonomy_bringup_pkg/missions/;
+#              an absolute path is used as-is.
+#
+# Read once at node startup: relaunch the autonomy stack after changing it.
+# The publisher also takes a runtime change:
+#   ros2 param set /mission_waypoints_publisher mission_csv <path>
+# e.g. a captured single-waypoint .json (from capture_waypoint) for pool tests.
+#
+# Default: the SBL range-sweep line for the pool/lake trial. SHORT line (3..15 m) for the
+# 20 m cable; the long-cable line is sbl_line_goldbach.csv (10..50 m).
+# Sim under-ice mission: sim_ice_square.csv.
+
+/**:
+  ros__parameters:
+    mission_csv: "sbl_line_goldbach_short.csv"
