@@ -5,15 +5,16 @@
 #        +yaw = CW), except throttle: +up.
 #        Thruster directions / reversal still to be verified on the vehicle.
 # curve: thrust table in config/thrusters/ (null = no curve yet).
-#        PLACEHOLDER: T500 table for all motors until each thruster's curve is known.
+#        PLACEHOLDER: T500 for the surge thruster, T200 for all others, until each thruster's curve is
+#        measured. The T200 data ends at 18 V (rated 20 V), so on the 6S pack it is extrapolated.
 
 motors:
   1: {mixer: [0.0, 0.0, 0.0, 0.0, 1.0, 0.0], curve: t500_force_vs_voltage.csv}  # forward (surge)
-  2: {mixer: [0.0, 0.0, 0.775, 0.0, 0.0, -1.0], curve: t500_force_vs_voltage.csv}  # lateral, back
-  3: {mixer: [1.0, -0.833, 0.0, 0.6, 0.0, 0.0], curve: t500_force_vs_voltage.csv}  # vertical, left
-  4: {mixer: [-1.0, -0.833, 0.0, 0.6, 0.0, 0.0], curve: t500_force_vs_voltage.csv}  # vertical, right
-  5: {mixer: [0.0, 1.0, 0.0, 1.0, 0.0, 0.0], curve: t500_force_vs_voltage.csv}  # vertical, front
-  6: {mixer: [0.0, 0.0, -1.0, 0.0, 0.0, -1.0], curve: t500_force_vs_voltage.csv}  # lateral, front
+  2: {mixer: [0.0, 0.0, 0.775, 0.0, 0.0, -1.0], curve: t200_force_vs_voltage.csv}  # lateral, back
+  3: {mixer: [1.0, -0.833, 0.0, 0.6, 0.0, 0.0], curve: t200_force_vs_voltage.csv}  # vertical, left
+  4: {mixer: [-1.0, -0.833, 0.0, 0.6, 0.0, 0.0], curve: t200_force_vs_voltage.csv}  # vertical, right
+  5: {mixer: [0.0, 1.0, 0.0, 1.0, 0.0, 0.0], curve: t200_force_vs_voltage.csv}  # vertical, front
+  6: {mixer: [0.0, 0.0, -1.0, 0.0, 0.0, -1.0], curve: t200_force_vs_voltage.csv}  # lateral, front
 
 # Motors driven by the planar MPC (surge, sway, yaw). The other motors get neutral.
 planar_motors: [1, 2, 6]
