@@ -54,7 +54,7 @@ steps:
               "autonomy:=true", "sbl_line_file:={sbl_line_file}"]
         args:
           - {name: sbl_line_file, label: "SBL line", type: choice, default: "sbl_line_goldbach.csv",
-             choices: ["sbl_line_goldbach.csv", "sbl_line_goldbach_short.csv"]}
+             choices: ["sbl_line_goldbach.csv", "sbl_line_goldbach_short.csv", "pool_mission.csv"]}
       - id: health
         label: "Run health check"
         kind: service
