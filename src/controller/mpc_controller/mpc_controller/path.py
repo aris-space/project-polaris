@@ -37,7 +37,7 @@ Evaluation (analytic, from the spline polynomials; all accept scalars or arrays 
     v_ref(theta)      planner speed at that metre           [m/s]
 
 Per control tick (cheap):
-    project(p, theta_prev)   where is the vehicle on the path? windowed search + Newton steps
+    project(p, theta_prev)   where is the vehicle on the path? windowed search + Newton until converged
     errors(p, theta)         contouring error e_c and lag error e_l at theta
     transformed(alpha, t)    the same path after a rigid 2D transform (map -> odom)
 
@@ -487,7 +487,7 @@ class ArcLengthPath:
         e_l = np.sum(self.tangent(theta) * diff, axis=-1)
         return e_c, e_l
 
-    def project(self, p, theta_prev=None, back=1.0, ahead=3.0, step=0.05, newton_iters=3):
+    def project(self, p, theta_prev=None, back=1.0, ahead=3.0, step=0.05, tol=1e-6, max_iter=10):
         """
         Where is the vehicle on the path? Returns theta* of the closest path point to p, searched
         only in an arc-length window around the previous value.
@@ -501,10 +501,21 @@ class ArcLengthPath:
         theta_prev=None searches the whole path (first tick, or after "lost path").
 
         Steps:
-          1. coarse: evaluate the distance every `step` metres in the window, take the closest
-          2. refine: Newton steps theta <- theta + t^T (p - p_ref(theta)). At the true minimum the
-             offset p - p_ref is perpendicular to the path, so t^T (p - p_ref) = 0. On a straight
-             line one step is exact; on curves 2-3 steps are enough.
+          1. coarse: evaluate the distance every `step` metres in the window, take the closest.
+          2. refine with Newton's method on f(theta) = t^T (p - p_ref(theta)), the tangential
+             component of the vector from the path point to the vehicle. At the closest point it
+             is 0 (the vector is perpendicular to the path). With arc length as the parameter,
+             f'(theta) = kappa e_c - 1, so the Newton step is
+
+                 theta <- theta + t^T (p - p_ref) / (1 - kappa e_c)
+
+             (e_c = contouring error, kappa = curvature at theta). On a straight line or on the
+             path (e_c = 0) the denominator is 1 and one step is exact; off the path in a curve
+             the denominator makes the convergence quadratic instead of linear. If 1 - kappa e_c
+             < 0.2 the vehicle is near the centre of curvature, where the closest point is not
+             well defined; then the plain step (denominator 1) is used.
+             Stops when the step is smaller than tol [m], or after max_iter steps. theta is kept
+             inside the window (a step that hits the window edge ends there).
 
         Returns theta* (float). Use errors(p, theta*) for the contouring error.
         """
@@ -519,9 +530,17 @@ class ArcLengthPath:
         dist = np.linalg.norm(self.position(grid) - p, axis=-1)
         theta = float(grid[np.argmin(dist)])
 
-        # 2. Newton refinement, kept inside the window.
-        for _ in range(newton_iters):
-            theta = float(np.clip(theta + self.errors(p, theta)[1], lo, hi))
+        # 2. Newton refinement until the step is below tol, kept inside the window.
+        for _ in range(max_iter):
+            e_c, e_l = self.errors(p, theta)              # e_l = t^T (p - p_ref): the tangential part
+            denom = 1.0 - self.curvature(theta) * e_c
+            if denom < 0.2:
+                denom = 1.0
+            new = float(np.clip(theta + e_l / denom, lo, hi))
+            converged = abs(new - theta) < tol or new in (lo, hi)
+            theta = new
+            if converged:
+                break
         return theta
 
     def transformed(self, alpha, offset):

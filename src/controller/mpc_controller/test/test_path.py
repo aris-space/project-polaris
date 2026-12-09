@@ -140,6 +140,23 @@ def test_projection_and_errors_on_a_line():
     assert e_l == pytest.approx(1.0)                        # + = vehicle ahead of theta
 
 
+def test_projection_off_the_path_in_a_curve():
+    """
+    Vehicle 0.5 m inside / 0.8 m outside an arc (R = 2 m): the closest point is on the radius
+    through the vehicle. Newton with the curvature term converges to it within tol.
+    """
+    R = 2.0
+    path = ArcLengthPath.from_points(_arc_points(R, np.pi / 2, 0.2))
+    centre = np.array([0.0, R])
+    for r, a in [(R - 0.5, 0.6), (R + 0.8, 0.9)]:            # distance from the centre, angle
+        p = centre + r * np.array([np.sin(a), -np.cos(a)])
+        theta = path.project(p, theta_prev=R * a - 0.4)       # coarse grid starts 0.4 m off
+        assert theta == pytest.approx(R * a, abs=1e-5)
+        e_c, e_l = path.errors(p, theta)
+        assert e_l == pytest.approx(0.0, abs=1e-6)
+        assert abs(e_c) == pytest.approx(abs(R - r), abs=1e-4)
+
+
 def test_window_keeps_the_own_lane():
     """
     Lawnmower: lane 1 along +x at y = 0, lane 2 back along -x at y = 2. A vehicle at y = 1.2 is
