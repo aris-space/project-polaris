@@ -1,7 +1,8 @@
 # MPC debug output, one message per controller tick. Solver independent (acados, CasADi/IPOPT).
 # Published after the command, so it never delays it. One topic per MPC, e.g. mpc/planar/debug.
 #
-# Planar MPC: state x = [x, y, psi, u, v, r] (odom frame, body velocities), input u = [X, Y, N].
+# Planar MPCC: state x = [x, y, psi, u, v, r, theta] (odom frame, body velocities, progress along
+# the path in m), nx = 7; input u = [X, Y, N, v_theta] (body forces, progress speed in m/s), nu = 4.
 
 std_msgs/Header header        # stamp: time of the state measurement used; frame_id: odom
 

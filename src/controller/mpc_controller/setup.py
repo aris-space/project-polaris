@@ -28,6 +28,8 @@ setup(
     entry_points={
         "console_scripts": [
             "actuation_node = mpc_controller.actuation_node:main",
+            "mpc_node = mpc_controller.mpc_node:main",
+            "dummy_path_node = mpc_controller.dummy_path_node:main",
         ],
     },
 )
