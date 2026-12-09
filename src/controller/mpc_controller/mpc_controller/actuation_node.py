@@ -10,8 +10,9 @@ Sources (one wrench topic per MPC, latest value kept per source):
               holds depth. Later: its own topic, and each message from either source combines the
               latest value of both.
 
-Watchdog: a source silent for longer than its timeout is stale, and its axes go neutral. When a
-source goes stale, the combined message is sent neutral_repeats times (one per watchdog tick), since
+Watchdog: a source silent for longer than its timeout is stale, and its axes go neutral. The planar
+timeout is planar_timeout_periods MPC periods, with the period dt read from mpc.yaml (so it follows
+the MPC rate: 3 periods = 0.6 s at dt 0.2, 0.3 s at dt 0.1). When a source goes stale, the combined message is sent neutral_repeats times (one per watchdog tick), since
 ArduSub would otherwise keep the last thrust until its own pilot-input failsafe.
 
 Also subscribes:
@@ -31,13 +32,14 @@ Axes ArduSub (custom firmware) passes straight to the mixer, per mode:
                zero roll (MOT_3 and MOT_4 equal) and the roll axis is always sent as 0.
 Without these flags yaw (and pitch) are targets for ArduSub's attitude controller, not thrust.
 
-Test without the MPC (rate above 1 / planar_timeout, else it goes neutral between messages):
+Test without the MPC (publish faster than once per planar timeout, else it goes neutral between messages):
   ros2 topic pub -r 10 /mpc/planar/wrench geometry_msgs/msg/WrenchStamped "{wrench: {force: {x: 10.0}}}"
 """
 
 from pathlib import Path
 
 import rclpy
+import yaml
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import WrenchStamped
 from rclpy.node import Node
@@ -68,7 +70,8 @@ class ActuationNode(Node):
 
         share = Path(get_package_share_directory("mpc_controller")) / "config"
         self.declare_parameter("thrusters_config", str(share / "thrusters.yaml"))
-        self.declare_parameter("planar_timeout", 0.3)      # s, 3 solves at 10 Hz
+        self.declare_parameter("mpc_config", str(share / "mpc.yaml"))   # for the MPC period dt
+        self.declare_parameter("planar_timeout_periods", 3.0)  # missed MPC solves before neutral
         self.declare_parameter("watchdog_rate", 20.0)      # Hz
         self.declare_parameter("neutral_repeats", 3)       # neutral messages when a source goes stale
         self.declare_parameter("battery_timeout", 5.0)     # s, older battery state -> fallback
@@ -83,7 +86,10 @@ class ActuationNode(Node):
         self.fallback_voltage = self._param("fallback_voltage")
         self.neutral_repeats = self._param("neutral_repeats")
 
-        self.sources = {"planar": Source(self._param("planar_timeout"))}
+        with open(self._param("mpc_config")) as f:              # plain yaml: no solver import here
+            dt = yaml.safe_load(f)["horizon"]["dt"]
+        planar_timeout = self._param("planar_timeout_periods") * dt
+        self.sources = {"planar": Source(planar_timeout)}
         self.repeats_left = 0
         self.battery = None
         self.mode = ""
@@ -100,7 +106,8 @@ class ActuationNode(Node):
         self.debug_pub = self.create_publisher(Float64MultiArray, "mpc/actuation/debug", 10)
         self.create_timer(1.0 / self._param("watchdog_rate"), self.watchdog_cb)
 
-        self.get_logger().info("Actuation node started")
+        self.get_logger().info(f"Actuation node started, planar timeout {planar_timeout:.2f} s "
+                               f"({self._param('planar_timeout_periods'):g} MPC periods of {dt} s)")
 
     def _param(self, name):
         return self.get_parameter(name).value
