@@ -44,10 +44,23 @@ def generate_launch_description():
 
     # use_sim_time is ALWAYS False for hardware - not exposed as an arg
     # so it can never be accidentally set to True on the real vehicle.
-    use_sim_time = 'False'
+    # It defaults to False and can only be True inside the simulation
+    # image, which is the only place POLARIS_SIM=1 is ever set. A hardware
+    # launch that somehow requests True fails loudly instead of freezing every
+    # node on a /clock that will never publish. sim_launch.py sets
+    # POLARIS_USE_SIM_TIME=1; see docs/SIM_MERGE_PLAN.md T2.4.
+    _requested_sim_time = os.getenv('POLARIS_USE_SIM_TIME', '0') == '1'
+    if _requested_sim_time and os.getenv('POLARIS_SIM') != '1':
+        raise RuntimeError(
+            'POLARIS_USE_SIM_TIME=1 outside the simulation image. Refusing to '
+            'start: use_sim_time=True on hardware freezes every node.'
+        )
+    use_sim_time = 'True' if _requested_sim_time else 'False'
 
     nav2_bt_file = os.path.join(orca_bringup_dir, 'behavior_trees', 'orca4_bt.xml')
     nav2_params_file = os.path.join(orca_bringup_dir, 'params', 'nav2_params.yaml')
+    # Which mission CSV to fly; shared by mission_waypoint_loader and mission_waypoints_publisher.
+    mission_params_file = os.path.join(orca_bringup_dir, 'params', 'mission.yaml')
 
     configured_nav2_params = RewrittenYaml(
         source_file=nav2_params_file,
@@ -117,12 +130,6 @@ def generate_launch_description():
         parameters=[configured_nav2_params],
     )
 
-    # Default to the SBL range-sweep line for the pool/lake trial. Override at runtime with
-    #   ros2 param set /mission_waypoints_publisher mission_csv <path>
-    # and point it at a captured single-waypoint .json (from capture_waypoint) for pool tests.
-    # SHORT line (3..15 m) for the 20 m cable; the long-cable line is sbl_line_goldbach.csv (10..50 m).
-    sbl_line_csv = os.path.join(orca_bringup_dir, 'missions', 'sbl_line_goldbach_short.csv')
-
     mission_waypoints_publisher = Node(
         package='autonomy_bringup_pkg',
         executable='mission_waypoints_publisher',
@@ -130,7 +137,7 @@ def generate_launch_description():
         output='screen',
         respawn=respawn,
         respawn_delay=respawn_delay,
-        parameters=[{'mission_csv': sbl_line_csv}],
+        parameters=[mission_params_file],
     )
 
     # Same mission as the map, so `go_to_waypoint --index N` drives to the SBL line points
@@ -142,7 +149,7 @@ def generate_launch_description():
         output='screen',
         respawn=respawn,
         respawn_delay=respawn_delay,
-        parameters=[{'mission_csv': sbl_line_csv}],
+        parameters=[mission_params_file],
     )
 
     nav2_arm_watchdog = Node(
@@ -169,7 +176,7 @@ def generate_launch_description():
         name='lifecycle_manager_navigation',
         output='screen',
         parameters=[{
-            'use_sim_time': False,
+            'use_sim_time': use_sim_time == 'True',
             'autostart': False,
             'node_names': [
                 'controller_server',
@@ -190,6 +197,7 @@ def generate_launch_description():
         ),
         launch_arguments={
             "use_navsat_transform": "false",
+            "use_sim_time": use_sim_time.lower(),
         }.items(),
         condition=IfCondition(LaunchConfiguration("odom_local_start")),
     )

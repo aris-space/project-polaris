@@ -32,6 +32,7 @@ from ublox_ubx_msgs.msg import UBXNavHPPosLLH
 #
 from rclpy.parameter import Parameter as RclpyParameter
 from .pid_param_map import PID_PARAM_MAP, normalize_mavlink_param_id
+from .connection import connect as mavlink_connect
 
 log_dir = os.path.expanduser(Logs.LOG_DIR)
 os.makedirs(log_dir, exist_ok=True)
@@ -68,8 +69,9 @@ class MavlinkBridgeReceiver(Node):
         )
 
         # configures serial port the pixhawk is connected to and the baud rate
-        self.port = mavutil.mavlink_connection(
-            Comms.MAVLINK_ROUTER_TCP
+        # Default is the vehicle's mavlink-router. Override for SITL via env var.
+        self.port = mavlink_connect(
+            "MAVLINK_RECEIVER_URL", Comms.MAVLINK_ROUTER_TCP
         )  # For sending commands to Pixhawk via mavlink-router
 
         # Wait for a heartbeat so we know the target system IDs. Code can get stuck here meaning we didn't receive any heartbeat
@@ -82,7 +84,7 @@ class MavlinkBridgeReceiver(Node):
         # does not contaminate odometry/command messages.
         # ArduSub FS_GCS_ENABLE watches for MAV_TYPE_GCS heartbeats; if they stop
         # (e.g. Jetson crashes), ArduSub triggers its GCS failsafe automatically.
-        self._gcs_port = mavutil.mavlink_connection(Comms.MAVLINK_ROUTER_TCP)
+        self._gcs_port = mavlink_connect("MAVLINK_GCS_URL", Comms.MAVLINK_ROUTER_TCP)
         self._gcs_port.mav.srcSystem = 255
         self._gcs_port.mav.srcComponent = mavutil.mavlink.MAV_COMP_ID_MISSIONPLANNER
         self.create_timer(1.0, self._gcs_heartbeat_cb)
@@ -557,14 +559,14 @@ class MavlinkBridgeReceiver(Node):
         self.port.mav.manual_control_send(
             self.port.target_system,
             int(surge),  # x  = surge
-            int(sway),   # y  = sway
+            int(sway),  # y  = sway
             int(heave),  # z  = heave (0-1000, 500 = neutral)
-            int(yaw),    # r  = yaw
-            0,           # buttons
-            0,           # buttons2
-            3,           # enabled_extensions = 0b11 → enable s and t fields
+            int(yaw),  # r  = yaw
+            0,  # buttons
+            0,  # buttons2
+            3,  # enabled_extensions = 0b11 → enable s and t fields
             int(pitch),  # s  = pitch  (MANUAL_CONTROL.s carries pitch in ArduSub)
-            int(roll),   # t  = roll   (MANUAL_CONTROL.t carries roll  in ArduSub)
+            int(roll),  # t  = roll   (MANUAL_CONTROL.t carries roll  in ArduSub)
         )
 
     def reboot_cb(self, msg):
@@ -1150,7 +1152,9 @@ class MavlinkBridgeReceiver(Node):
         # NavSatFix.altitude is above the WGS84 ellipsoid; MAVLink wants MSL.
         alt_mm = int(round((origin.altitude - self._geoid_sep_m) * 1e3))
 
-        time_usec = (origin.header.stamp.sec * 10**9 + origin.header.stamp.nanosec) // 1000
+        time_usec = (
+            origin.header.stamp.sec * 10**9 + origin.header.stamp.nanosec
+        ) // 1000
         self.port.mav.set_gps_global_origin_send(
             self.port.target_system,
             lat_e7,
@@ -1198,15 +1202,15 @@ class MavlinkBridgeReceiver(Node):
         # flip compensates ArduSub's GUIDED-mode BODY_FRD x-axis specifically.
         # Deadband: thrusters can't produce sub-threshold commands, so zero them
         # out to avoid jitter / integrator wind-up in the ArduSub low-level loop.
-        LIN_DEADBAND = 0.01   # m/s
-        ANG_DEADBAND = 0.015   # rad/s
-        lx = float(msg.linear.x)  if abs(msg.linear.x)  >= LIN_DEADBAND else 0.0
-        lz = float(msg.linear.z)  if abs(msg.linear.z)  >= LIN_DEADBAND else 0.0
+        LIN_DEADBAND = 0.01  # m/s
+        ANG_DEADBAND = 0.015  # rad/s
+        lx = float(msg.linear.x) if abs(msg.linear.x) >= LIN_DEADBAND else 0.0
+        lz = float(msg.linear.z) if abs(msg.linear.z) >= LIN_DEADBAND else 0.0
         az = float(msg.angular.z) if abs(msg.angular.z) >= ANG_DEADBAND else 0.0
 
-        surge    = lx    # FLU forward -> negative vx
-        heave    = -lz   # FLU up      -> -down (FRD spec)
-        yaw_rate = -az   # FLU CCW     -> -CW   (FRD spec)
+        surge = lx  # FLU forward -> negative vx
+        heave = -lz  # FLU up      -> -down (FRD spec)
+        yaw_rate = -az  # FLU CCW     -> -CW   (FRD spec)
 
         # 2. Type mask (ArduSub GCS_MAVLink_Sub.cpp): vel_ignore is true if ANY of
         # MAVLINK_SET_POS_TYPE_MASK_VEL_IGNORE bits (vx,vy,vz) are set — so we must not
@@ -1232,9 +1236,9 @@ class MavlinkBridgeReceiver(Node):
             0.0,
             0.0,
             0.0,  # Position (ignored)
-            surge, # surge
-            0.0,
-            0.0,  # heave
+            surge,  # surge
+            0.0,  # vy
+            heave,  # vz (FRD, positive down)
             0.0,
             0.0,
             0.0,  # Acceleration (ignored)
