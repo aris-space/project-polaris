@@ -23,6 +23,7 @@ from config_pkg.constants import Comms
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 
 from .pid_param_map import PID_PARAM_MAP, normalize_mavlink_param_id
+from .stream_rate import StreamRateMonitor
 
 # specifies the directory where logs are saved and the name of the log files
 log_dir = os.path.expanduser("~/polaris_logs")
@@ -214,6 +215,15 @@ class MavlinkBridgeSender(Node):
         self._streams_request_pending = False
         self._last_stream_request_s = 0.0
         self._last_attitude_s = None
+        # Streams whose rate is checked every 5 s; below half the requested rate
+        # (another GCS / QGroundControl reset them, 2026-12-09) -> re-request.
+        # PID_TUNING is left out: the FC only sends it for controllers that run.
+        self._stream_monitor = StreamRateMonitor(
+            {name: 1e6 / interval_us for name, _, interval_us in self._stream_requests
+             if name != "PID_TUNING"},
+            window_s=5.0,
+            ratio=0.5,
+        )
         self._request_streams("startup")
 
         self.msg_type_counter = {
@@ -418,6 +428,8 @@ class MavlinkBridgeSender(Node):
             )
         self._last_stream_request_s = self._now_s()
         self._streams_request_pending = False
+        # Give the streams a full window to come back before judging them again.
+        self._stream_monitor.reset(self._last_stream_request_s)
         self.logger.info(
             f"MAVLink stream intervals requested ({reason}): "
             + ", ".join(f"{n}@{1e6 / i:.0f}Hz" for n, _, i in self._stream_requests)
@@ -431,6 +443,7 @@ class MavlinkBridgeSender(Node):
                 if msg is None:
                     break
                 mtype = msg.get_type()
+                self._stream_monitor.note(mtype)
                 if mtype == "HEARTBEAT":
                     self.handle_heartbeat(msg)
                 elif mtype == "ATTITUDE_QUATERNION":
@@ -604,10 +617,26 @@ class MavlinkBridgeSender(Node):
         attitude_stalled = age_s < 2.0 and (
             self._last_attitude_s is None or now_s - self._last_attitude_s > 3.0
         )
-        if (self._streams_request_pending or attitude_stalled) and (
+        # Streams far below the requested rate (only judged while the FC is alive).
+        slow = self._stream_monitor.check(now_s) if age_s < 2.0 else []
+        if age_s >= 2.0:
+            self._stream_monitor.reset(now_s)
+        if slow:
+            self.logger.warning(
+                "MAVLink streams below half the requested rate: "
+                + ", ".join(f"{n} {got:.1f}/{want:.0f} Hz" for n, got, want in slow)
+                + " (another ground station, e.g. QGroundControl, or an FC reboot reset "
+                "them); re-requesting"
+            )
+        if (self._streams_request_pending or attitude_stalled or slow) and (
             now_s - self._last_stream_request_s > 5.0
         ):
-            reason = "FC reboot detected" if self._streams_request_pending else "attitude stream stalled"
+            if self._streams_request_pending:
+                reason = "FC reboot detected"
+            elif attitude_stalled:
+                reason = "attitude stream stalled"
+            else:
+                reason = "stream rates dropped"
             with self._mav_lock:
                 self._request_streams(reason)
 

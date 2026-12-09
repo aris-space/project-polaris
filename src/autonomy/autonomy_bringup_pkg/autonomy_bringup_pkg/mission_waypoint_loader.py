@@ -7,7 +7,8 @@ EKF datum is set and map->odom goes live. This loader never has to gate on
 GNSS itself: the watchdog already did all the quality checks, so this node
 just uses whichever fix the EKF chose.
 
-On the first /gnss_datum message:
+On every NEW /gnss_datum message (the first one, and again whenever the datum moves,
+e.g. the EKF / gnss_datum_watchdog was restarted and locked at a different spot):
 
   1. Reads the mission CSV.
   2. Calls process_coordinates(lat, lon, alt) to transform every WGS84 point
@@ -19,10 +20,17 @@ On the first /gnss_datum message:
 
 Because /gnss_datum is latched, this loader works whether it starts BEFORE
 or AFTER the watchdog locks: late-joining still delivers the datum.
+
+Why re-transform (2026-12-09 pool test): the loader used to lock on the FIRST datum only.
+The EKF was restarted between runs, the new datum sat 1.9 m away, the map frame moved with
+it, but the latched waypoints stayed relative to the old datum -> the vehicle was sent
+1.9 m beyond the real waypoint (into the pool wall). The map frame is always anchored at
+the CURRENT datum, so the waypoints must be too.
 """
 
 from __future__ import annotations
 
+import math
 import time
 
 import rclpy
@@ -46,6 +54,28 @@ from autonomy_bringup_pkg.load_wgs84_points_to_waypoints import process_coordina
 # node is alive and waiting, not hung.
 _WAIT_HEARTBEAT_S = 30.0
 
+# A datum closer than this to the one already used is treated as the same datum
+# (no re-transform). Real re-locks move it by decimetres to metres.
+DATUM_SAME_TOL_M = 0.01
+
+
+def datum_shift_m(lat0: float, lon0: float, alt0: float,
+                  lat1: float, lon1: float, alt1: float) -> tuple:
+    """(horizontal, vertical) distance in metres between two datums (local flat-earth;
+    exact enough for the metre-scale shifts between re-locks)."""
+    north = math.radians(lat1 - lat0) * 6378137.0
+    east = math.radians(lon1 - lon0) * 6378137.0 * math.cos(math.radians(0.5 * (lat0 + lat1)))
+    return math.hypot(north, east), abs(alt1 - alt0)
+
+
+def datum_changed(prev, new, tol_m: float = DATUM_SAME_TOL_M) -> bool:
+    """True if ``new`` (lat, lon, alt) must trigger a (re-)transform: no previous datum,
+    or it moved by more than ``tol_m`` horizontally or vertically."""
+    if prev is None:
+        return True
+    h, v = datum_shift_m(*prev, *new)
+    return h > tol_m or v > tol_m
+
 
 class MissionWaypointLoader(Node):
 
@@ -63,6 +93,8 @@ class MissionWaypointLoader(Node):
         output_topic: str = str(self.get_parameter('output_topic').value)
 
         self._locked = False
+        self._datum = None   # (lat, lon, alt) the published waypoints are relative to
+        self._published = False
         self._wait_started_t: float = time.monotonic()
 
         cb_group = MutuallyExclusiveCallbackGroup()
@@ -115,18 +147,30 @@ class MissionWaypointLoader(Node):
         )
 
     def _on_datum(self, msg: NavSatFix) -> None:
-        if self._locked:
+        new = (float(msg.latitude), float(msg.longitude), float(msg.altitude))
+        if not datum_changed(self._datum, new):
             return
+        lat0, lon0, alt0 = new
+
+        if self._datum is None:
+            self.get_logger().info(
+                f'Datum received: lat={lat0:.7f}° lon={lon0:.7f}° alt={alt0:.2f} m '
+                f'— transforming {self._csv_path}'
+            )
+        else:
+            h, v = datum_shift_m(*self._datum, *new)
+            self.get_logger().warn(
+                f'Datum CHANGED by {h:.2f} m horizontally / {v:.2f} m vertically '
+                f'(EKF / datum watchdog restarted?): lat={lat0:.7f}° lon={lon0:.7f}° '
+                f'alt={alt0:.2f} m — re-transforming {self._csv_path}. Missions started '
+                'from now on use the new waypoints; a mission already running keeps the old ones.'
+            )
         self._locked = True
+        self._datum = new
 
-        lat0 = float(msg.latitude)
-        lon0 = float(msg.longitude)
-        alt0 = float(msg.altitude)
-        self.get_logger().info(
-            f'Datum received: lat={lat0:.7f}° lon={lon0:.7f}° alt={alt0:.2f} m '
-            f'— transforming {self._csv_path}'
-        )
-
+        arr = PoseArray()
+        arr.header.stamp = self.get_clock().now().to_msg()
+        arr.header.frame_id = 'map'
         try:
             poses = process_coordinates(self._csv_path, lat0, lon0, alt0)
         except (OSError, ValueError) as exc:
@@ -134,13 +178,14 @@ class MissionWaypointLoader(Node):
                 f'Mission CSV load failed ({self._csv_path}): {exc}. '
                 'No waypoints published; mission cannot start.'
             )
+            if self._published:
+                # Never leave waypoints of an OLD datum latched: clear them.
+                self._pub.publish(arr)
             return
 
-        arr = PoseArray()
-        arr.header.stamp = self.get_clock().now().to_msg()
-        arr.header.frame_id = 'map'
         arr.poses = [p.pose for p in poses]
         self._pub.publish(arr)
+        self._published = True
         self.get_logger().info(
             f'Published {len(arr.poses)} ENU waypoints on {self._pub.topic_name} '
             '(latched, TRANSIENT_LOCAL).'
