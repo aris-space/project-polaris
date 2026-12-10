@@ -92,7 +92,9 @@ controller_server:
       plugin: "orca_nav2/GoalChecker3D"
       # Pool tuning: 0.8 m (lake value, report d_goal) declared "Reached" after the
       # vehicle had moved only ~0.4 m toward a ~1 m-away pool goal.
-      xy_goal_tolerance: 0.3
+      # POOL TEST 2026-12-10: 0.2 (was 0.3) — "reached" 0.3 m early at 0.15 m/s + weak braking
+      # (surge dead band) let it coast into the wall. Revisit for the lake.
+      xy_goal_tolerance: 0.2
       z_goal_tolerance: 20.0
 
     # Controller parameters
@@ -103,7 +105,9 @@ controller_server:
       goal_tolerance: 0.15
       tick_rate: 20.0
 
-      x_vel: 0.4
+      # POOL TEST 2026-12-10: 0.25 (was 0.4) — real speed only 0.20-0.26 m/s at cmd 0.4, the
+      # unreachable setpoint winds up the Pixhawk velocity I term -> keeps pushing after the stop.
+      x_vel: 0.25
       x_accel: 0.2 #0.2
       z_vel: 0.15
       z_accel: 0.1
