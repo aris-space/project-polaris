@@ -6,6 +6,7 @@ Planar MPC chain: dummy path -> mpc_node -> mpc/planar/wrench -> actuation_node 
   ros2 launch mpc_controller mpc.launch.py dummy_path:=false     # path from elsewhere on mpc/path
   ros2 launch mpc_controller mpc.launch.py actuation:=false      # MPC only (watch mpc/planar/*)
   ros2 launch mpc_controller mpc.launch.py thrusters:=thrusters_sim.yaml   # Gazebo sim: linear thrusters
+  ros2 launch mpc_controller mpc.launch.py thrusters:=thrusters_sim.yaml rviz:=true   # + RViz (rviz/mpc.rviz)
 
 The dummy path starts at (start_x, start_y, start_yaw) in map; put it where the vehicle is.
 """
@@ -30,6 +31,7 @@ def generate_launch_description():
         DeclareLaunchArgument("start_yaw", default_value="0.0"),
         DeclareLaunchArgument("v_ref", default_value="0.3", description="Constant speed reference [m/s]"),
         DeclareLaunchArgument("actuation", default_value="true", description="Start the actuation node"),
+        DeclareLaunchArgument("rviz", default_value="false", description="Start RViz with rviz/mpc.rviz"),
         DeclareLaunchArgument("thrusters", default_value="thrusters.yaml",
                               description="Thruster config in mpc_controller/config (thrusters_sim.yaml in Gazebo)"),
     ]
@@ -44,6 +46,14 @@ def generate_launch_description():
         Node(
             package="mpc_controller", executable="mpc_node", name="mpc_node", output="screen",
             parameters=[{"v_ref": num("v_ref")}],
+            # OpenBLAS (used by CasADi's IPOPT) otherwise reserves a buffer per CPU thread:
+            # ~1.9 GB in a 22-CPU container for a problem this small, and a slower first solve.
+            additional_env={"OPENBLAS_NUM_THREADS": "1"},
+        ),
+        Node(
+            package="rviz2", executable="rviz2", name="rviz2", output="log",
+            arguments=["-d", PathJoinSubstitution([FindPackageShare("mpc_controller"), "rviz", "mpc.rviz"])],
+            condition=IfCondition(arg("rviz")),
         ),
         Node(
             package="mpc_controller", executable="actuation_node", name="actuation_node", output="screen",

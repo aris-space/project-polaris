@@ -1,0 +1,144 @@
+Panels:
+  - Class: rviz_common/Displays
+    Help Height: 0
+    Name: Displays
+    Property Tree Widget:
+      Expanded: ~
+      Splitter Ratio: 0.55
+    Tree Height: 600
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid (1 m)
+      Enabled: true
+      Cell Size: 1
+      Plane: XY
+      Plane Cell Count: 60
+      Reference Frame: <Fixed Frame>
+      Color: 110; 110; 110
+      Alpha: 0.4
+      Value: true
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Enabled: true
+      Show Names: true
+      Show Axes: true
+      Show Arrows: false
+      Marker Scale: 0.6
+      Value: true
+    - Class: rviz_default_plugins/Path
+      Name: Planned path (mpc/path, map)
+      Enabled: true
+      Topic:
+        Value: /mpc/path
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Color: 230; 230; 230
+      Alpha: 1
+      Line Style: Billboards
+      Line Width: 0.03
+      Pose Style: None
+      Value: true
+    - Class: rviz_default_plugins/Path
+      Name: MPC plan (predicted poses)
+      Enabled: true
+      Topic:
+        Value: /mpc/planar/plan
+        Depth: 1
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Color: 60; 140; 255
+      Alpha: 1
+      Line Style: Billboards
+      Line Width: 0.04
+      Pose Style: Arrows
+      Pose Color: 60; 140; 255
+      Shaft Length: 0.15
+      Shaft Diameter: 0.02
+      Head Length: 0.06
+      Head Diameter: 0.05
+      Value: true
+    - Class: rviz_default_plugins/Path
+      Name: Reference points p_ref(theta_k)
+      Enabled: true
+      Topic:
+        Value: /mpc/planar/reference_points
+        Depth: 1
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Color: 40; 220; 80
+      Alpha: 1
+      Line Style: Lines
+      Line Width: 0.03
+      Pose Style: Axes
+      Axes Length: 0.12
+      Axes Radius: 0.015
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Errors, projection, status text
+      Enabled: true
+      Topic:
+        Value: /mpc/planar/markers
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Namespaces:
+        mpc: true
+      Value: true
+    - Class: rviz_default_plugins/Odometry
+      Name: Vehicle (odometry/filtered/local)
+      Enabled: true
+      Topic:
+        Value: /odometry/filtered/local
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Keep: 1
+      Position Tolerance: 0.1
+      Angle Tolerance: 0.1
+      Shape:
+        Value: Arrow
+        Color: 255; 200; 0
+        Alpha: 1
+        Shaft Length: 0.6
+        Shaft Radius: 0.05
+        Head Length: 0.2
+        Head Radius: 0.1
+      Covariance:
+        Value: false
+      Value: true
+  Enabled: true
+  Global Options:
+    Background Color: 40; 40; 48
+    Fixed Frame: odom
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/Measure
+      Line color: 128; 128; 0
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/TopDownOrtho
+      Name: Current View
+      Angle: 0
+      Scale: 70
+      X: 4
+      Y: 2
+      Target Frame: <Fixed Frame>
+      Value: TopDownOrtho (rviz_default_plugins)
+    Saved: ~
+Window Geometry:
+  Height: 900
+  Width: 1500
+  Displays:
+    collapsed: false
