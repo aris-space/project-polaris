@@ -5,6 +5,7 @@ Planar MPC chain: dummy path -> mpc_node -> mpc/planar/wrench -> actuation_node 
   ros2 launch mpc_controller mpc.launch.py path:=lawnmower v_ref:=0.4
   ros2 launch mpc_controller mpc.launch.py dummy_path:=false     # path from elsewhere on mpc/path
   ros2 launch mpc_controller mpc.launch.py actuation:=false      # MPC only (watch mpc/planar/*)
+  ros2 launch mpc_controller mpc.launch.py thrusters:=thrusters_sim.yaml   # Gazebo sim: linear thrusters
 
 The dummy path starts at (start_x, start_y, start_yaw) in map; put it where the vehicle is.
 """
@@ -12,9 +13,10 @@ The dummy path starts at (start_x, start_y, start_yaw) in map; put it where the 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+from launch_ros.substitutions import FindPackageShare
 
 
 def generate_launch_description():
@@ -28,6 +30,8 @@ def generate_launch_description():
         DeclareLaunchArgument("start_yaw", default_value="0.0"),
         DeclareLaunchArgument("v_ref", default_value="0.3", description="Constant speed reference [m/s]"),
         DeclareLaunchArgument("actuation", default_value="true", description="Start the actuation node"),
+        DeclareLaunchArgument("thrusters", default_value="thrusters.yaml",
+                              description="Thruster config in mpc_controller/config (thrusters_sim.yaml in Gazebo)"),
     ]
     num = lambda name: ParameterValue(arg(name), value_type=float)  # noqa: E731
     return LaunchDescription(args + [
@@ -44,5 +48,7 @@ def generate_launch_description():
         Node(
             package="mpc_controller", executable="actuation_node", name="actuation_node", output="screen",
             condition=IfCondition(arg("actuation")),
+            parameters=[{"thrusters_config": PathJoinSubstitution(
+                [FindPackageShare("mpc_controller"), "config", arg("thrusters")])}],
         ),
     ])

@@ -1,0 +1,22 @@
+# SIM ONLY: thruster setup for the Gazebo sim (mpc.launch.py thrusters:=thrusters_sim.yaml).
+#
+# Same mixer as thrusters.yaml (the sim runs the same ArduSub frame); keep the mixer rows in sync.
+# Differences:
+#   curve:       sim_linear_force_vs_voltage.csv for every motor: the exact inverse of the Gazebo thruster
+#                map, so the force the actuation node computes is the force Gazebo applies.
+#   lateral_x_m: the lever arms of the Gazebo model (orca_description/scripts/generate_model.py).
+
+motors:
+  1: {mixer: [0.0, 0.0, 0.0, 0.0, 1.0, 0.0], curve: sim_linear_force_vs_voltage.csv}  # forward (surge)
+  2: {mixer: [0.0, 0.0, 0.775, 0.0, 0.0, -1.0], curve: sim_linear_force_vs_voltage.csv}  # lateral, back
+  3: {mixer: [1.0, -0.833, 0.0, 0.6, 0.0, 0.0], curve: sim_linear_force_vs_voltage.csv}  # vertical, left
+  4: {mixer: [-1.0, -0.833, 0.0, 0.6, 0.0, 0.0], curve: sim_linear_force_vs_voltage.csv}  # vertical, right
+  5: {mixer: [0.0, 1.0, 0.0, 1.0, 0.0, 0.0], curve: sim_linear_force_vs_voltage.csv}  # vertical, front
+  6: {mixer: [0.0, 0.0, -1.0, 0.0, 0.0, -1.0], curve: sim_linear_force_vs_voltage.csv}  # lateral, front
+
+# Motors driven by the planar MPC (surge, sway, yaw). The other motors get neutral.
+planar_motors: [1, 2, 6]
+
+# Longitudinal position of the lateral thrusters relative to the centre of mass [m], FLU (+ = forward):
+# the Gazebo model's t6_x and t2_x.
+lateral_x_m: {6: 0.695, 2: -0.537}
