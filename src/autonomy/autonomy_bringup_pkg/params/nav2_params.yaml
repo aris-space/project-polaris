@@ -92,9 +92,9 @@ controller_server:
       plugin: "orca_nav2/GoalChecker3D"
       # Pool tuning: 0.8 m (lake value, report d_goal) declared "Reached" after the
       # vehicle had moved only ~0.4 m toward a ~1 m-away pool goal.
-      # POOL TEST 2026-12-10: 0.2 (was 0.3) — "reached" 0.3 m early at 0.15 m/s + weak braking
-      # (surge dead band) let it coast into the wall. Revisit for the lake.
-      xy_goal_tolerance: 0.2
+      # LAKE 2026-12-10: 0.8 (report d_goal). Pool test 12-10 used 0.2 ("reached" early + weak
+      # braking from the surge dead band let it coast into the pool wall).
+      xy_goal_tolerance: 0.8
       z_goal_tolerance: 20.0
 
     # Controller parameters
@@ -105,9 +105,9 @@ controller_server:
       goal_tolerance: 0.15
       tick_rate: 20.0
 
-      # POOL TEST 2026-12-10: 0.25 (was 0.4) — real speed only 0.20-0.26 m/s at cmd 0.4, the
-      # unreachable setpoint winds up the Pixhawk velocity I term -> keeps pushing after the stop.
-      x_vel: 0.25
+      # LAKE 2026-12-10: 0.4. Pool 12-10: real speed only 0.20-0.26 m/s at cmd 0.4 (the unreachable
+      # setpoint winds up the Pixhawk velocity I term -> coasts after the stop); pool used 0.25.
+      x_vel: 0.4
       x_accel: 0.2 #0.2
       z_vel: 0.15
       z_accel: 0.1
@@ -168,9 +168,11 @@ controller_server:
       regulated_linear_scaling_min_radius: 0.9
       regulated_linear_scaling_min_speed: 0.05
 
-      # Approach velocity: ramp forward speed down over the last N metres to goal.
-      min_approach_linear_velocity: 0.15
-      approach_velocity_scaling_dist: 2.0
+      # Approach velocity: ramp forward speed down over the last N metres to goal
+      # (v = max(x_vel * d / dist, min)). LAKE 2026-12-10: 7.0 / 0.1 (pool: 2.0 / 0.15). Min not 0:
+      # below ~0.1 m/s the surge dead band stalls the vehicle and the progress checker aborts.
+      min_approach_linear_velocity: 0.1
+      approach_velocity_scaling_dist: 7.0
       K_descelerate: 1.0 #0.9 #0.35
 
     SharpTurn:
