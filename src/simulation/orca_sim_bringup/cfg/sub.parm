@@ -121,6 +121,13 @@ SERIAL1_PROTOCOL 2
 # Polaris custom frame: SUB_FRAME_CUSTOM = 7 (mixer in fork's AP_Motors6DOF.cpp:179-187).
 FRAME_CONFIG 7
 
+# MPC (mpc_controller) via MANUAL_CONTROL. JS_GAIN_DEFAULT 1: +-1000 reaches the full motor range
+# (default 0.5 halves every command; the actuation node assumes the full range). AHLD_MANYW 1: in
+# ALT_HOLD the yaw command goes straight to the mixer, like surge and sway (otherwise ArduSub keeps
+# its own heading hold). Both have to be set on the vehicle as well.
+JS_GAIN_DEFAULT 1
+AHLD_MANYW 1
+
 # SITL third UART: MAVLink on TCP 5763 (SERIAL2) for mavlink_bridge's separate GCS-heartbeat
 # connection (ros2_receiver._gcs_port, MAVLINK_GCS_URL). SITL serves one client per port.
 SERIAL2_PROTOCOL 2

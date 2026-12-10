@@ -181,9 +181,15 @@ def generate_launch_description():
                 '/model/orca4/odometry@nav_msgs/msg/Odometry[gz.msgs.Odometry',
                 '/ocean_current@geometry_msgs/msg/Vector3]gz.msgs.Vector3d',
                 '/xsens_imu@sensor_msgs/msg/Imu[gz.msgs.IMU',
+                # Thrust command per thruster (N) as the ArduPilotPlugin sends it to the thruster
+                # (thruster n = MOT_n), read-only, for checking the actuation chain.
+                *[f'/model/orca4/joint/thruster{n}_joint/cmd_thrust@std_msgs/msg/Float64[gz.msgs.Double'
+                  for n in range(1, 7)],
             ],
             remappings=[('/model/orca4/odometry', '/odom'),
-                        ('/xsens_imu', '/sim/xsens/imu_raw')],
+                        ('/xsens_imu', '/sim/xsens/imu_raw'),
+                        *[(f'/model/orca4/joint/thruster{n}_joint/cmd_thrust', f'/sim/thruster{n}/cmd_thrust')
+                          for n in range(1, 7)]],
             output='screen',
         ),
 
