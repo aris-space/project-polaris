@@ -277,6 +277,13 @@ class MPCC:
         out.update(tau=U_sol[0:3, 0], v_theta=float(U_sol[3, 0]), X=X_sol.T, U=U_sol.T)
         return out
 
+    def reference_points(self, theta):
+        """p_ref(theta) in the odom frame (current map -> odom transform), shape (n, 2). For plots
+        and visualisation of the reference points the solver chose."""
+        c, s = np.cos(self.alpha), np.sin(self.alpha)
+        p = self.path.position(np.asarray(theta, dtype=float))
+        return p @ np.array([[c, s], [-s, c]]) + self.offset
+
     def _tracking(self, x0, theta0):
         """Errors of the measured state at its projection (for logging and MpcDebug), in numpy."""
         c, s = np.cos(self.alpha), np.sin(self.alpha)

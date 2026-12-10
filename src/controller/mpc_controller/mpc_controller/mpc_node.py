@@ -18,6 +18,13 @@ Outputs:
     ArduSub (mpc_enabled and mode ALT_HOLD / STABILIZE).
   - mpc/planar/debug (custom_msgs/MpcDebug): solver stats, plan, tracking errors. Here the state
     has 7 entries per stage ([x, y, psi, u, v, r, theta]) and the input 4 ([X, Y, N, v_theta]).
+  - Visualisation (odom frame, every tick, for RViz: config/mpc.rviz):
+      mpc/planar/plan              nav_msgs/Path    predicted vehicle poses over the horizon
+      mpc/planar/reference_points  nav_msgs/Path    p_ref(theta_k): the path points the solver chose
+      mpc/planar/markers           MarkerArray      error vector per stage (predicted position ->
+                                                    its reference point), projection point theta_0,
+                                                    and a text with e_c, heading error, speed, v_ref
+    The plan is drawn at the vehicle's depth, so it overlays the vehicle in 3D.
 
 Rate: one solve per dt of mpc.yaml (0.2 s -> 5 Hz), since the warm start shifts the plan by exactly
 one stage per tick. Changing dt in mpc.yaml is the only change needed for another rate (see there).
@@ -35,13 +42,14 @@ import rclpy
 import tf2_ros
 from ament_index_python.packages import get_package_share_directory
 from custom_msgs.msg import MpcDebug
-from geometry_msgs.msg import WrenchStamped
+from geometry_msgs.msg import Point, PoseStamped, WrenchStamped
 from nav_msgs.msg import Odometry, Path
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, ColorRGBA, Header
+from visualization_msgs.msg import Marker, MarkerArray
 
 from mpc_controller.model import build_dynamics, load_vehicle_params, make_rk4
 from mpc_controller.mpc import MPCC, load_mpc_config
@@ -95,6 +103,9 @@ class MpcNode(Node):
         self.create_subscription(Bool, "/mode_control/mpc_enabled", self.mpc_enabled_cb, latched)
         self.wrench_pub = self.create_publisher(WrenchStamped, "mpc/planar/wrench", 10)
         self.debug_pub = self.create_publisher(MpcDebug, "mpc/planar/debug", 10)
+        self.plan_pub = self.create_publisher(Path, "mpc/planar/plan", 10)
+        self.refpts_pub = self.create_publisher(Path, "mpc/planar/reference_points", 10)
+        self.marker_pub = self.create_publisher(MarkerArray, "mpc/planar/markers", 10)
         self.create_timer(self.dt, self.control_cb)
         self.get_logger().info(f"MPC node started, {1.0 / self.dt:.0f} Hz, waiting for a path on mpc/path")
 
@@ -183,6 +194,56 @@ class MpcNode(Node):
         w.wrench.force.x, w.wrench.force.y, w.wrench.torque.z = (float(v) for v in tau)
         self.wrench_pub.publish(w)
         self._publish_debug(out, tau, state_age, stamp)
+        self._publish_viz(out)
+
+    def _publish_viz(self, out):
+        """Plan, reference points and error vectors in odom (see module docstring)."""
+        X = out["X"] if out["X"] is not None else np.asarray(out["stats"]["x_plan"], dtype=float)
+        if X is None or len(X) == 0:
+            return
+        X = np.asarray(X, dtype=float).reshape(-1, 7)
+        z = self.odom.pose.pose.position.z                    # draw at the vehicle's depth
+        header = Header()
+        header.stamp = self.get_clock().now().to_msg()
+        header.frame_id = self.odom_frame
+
+        refs = self.mpc.reference_points(X[:, 6])             # p_ref(theta_k), odom
+        t = self.mpc.path.tangent(X[:, 6])                    # map frame
+        ref_yaw = np.arctan2(t[:, 1], t[:, 0]) + self.mpc.alpha
+
+        plan = Path(header=header, poses=[_pose(x[0], x[1], z, x[2], header) for x in X])
+        refpts = Path(header=header, poses=[_pose(p[0], p[1], z, yaw, header) for p, yaw in zip(refs, ref_yaw)])
+        self.plan_pub.publish(plan)
+        self.refpts_pub.publish(refpts)
+
+        markers = MarkerArray()
+        err = Marker(header=header, ns="mpc", id=0, type=Marker.LINE_LIST, action=Marker.ADD)
+        err.scale.x = 0.02
+        err.color = _color(1.0, 0.5, 0.0)
+        for x, p in zip(X, refs):                             # predicted position -> its reference point
+            err.points += [Point(x=float(x[0]), y=float(x[1]), z=float(z)),
+                           Point(x=float(p[0]), y=float(p[1]), z=float(z))]
+        err.pose.orientation.w = 1.0
+        markers.markers.append(err)
+
+        proj = Marker(header=header, ns="mpc", id=1, type=Marker.SPHERE, action=Marker.ADD)
+        proj.pose.position.x, proj.pose.position.y, proj.pose.position.z = float(refs[0][0]), float(refs[0][1]), float(z)
+        proj.pose.orientation.w = 1.0
+        proj.scale.x = proj.scale.y = proj.scale.z = 0.12
+        proj.color = _color(0.1, 0.9, 0.1)
+        markers.markers.append(proj)
+
+        text = Marker(header=header, ns="mpc", id=2, type=Marker.TEXT_VIEW_FACING, action=Marker.ADD)
+        text.pose.position.x, text.pose.position.y = float(X[0][0]), float(X[0][1])
+        text.pose.position.z = float(z) + 0.6
+        text.pose.orientation.w = 1.0
+        text.scale.z = 0.18
+        text.color = _color(1.0, 1.0, 1.0)
+        ok = "" if out["tau"] is not None else "  SOLVE FAILED"
+        text.text = (f"e_c {out['e_c']:+.2f} m  psi err {math.degrees(out['e_psi']):+.1f} deg\n"
+                     f"v {out['v_par']:.2f} / v_ref {out['v_ref']:.2f} m/s  theta {out['theta0']:.1f} m{ok}")
+        markers.markers.append(text)
+        self.marker_pub.publish(markers)
 
     def _publish_debug(self, out, tau, state_age, stamp):
         st = out["stats"]
@@ -211,6 +272,18 @@ class MpcNode(Node):
         d.speed_error = out["v_par"] - out["v_ref"]
         d.v_ref = out["v_ref"]
         self.debug_pub.publish(d)
+
+
+def _pose(x, y, z, yaw, header):
+    ps = PoseStamped()
+    ps.header = header
+    ps.pose.position.x, ps.pose.position.y, ps.pose.position.z = float(x), float(y), float(z)
+    ps.pose.orientation.z, ps.pose.orientation.w = math.sin(yaw / 2.0), math.cos(yaw / 2.0)
+    return ps
+
+
+def _color(r, g, b, a=1.0):
+    return ColorRGBA(r=float(r), g=float(g), b=float(b), a=float(a))
 
 
 def main(args=None):
