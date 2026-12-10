@@ -120,11 +120,11 @@ def _launch_setup(context, *args, **kwargs):
         name="static_tf_base_to_dvl",
         arguments=[
             "--x",
-            "0.7216",
+            "0.67396",   # CAD 2026-12-10 (Onshape BASE_LINK of Origin); was 0.7216
             "--y",
-            "-0.000243",
+            "-0.0006",
             "--z",
-            "-0.075",
+            "-0.0731",
             "--roll",
             "3.141592653589793",
             "--pitch",

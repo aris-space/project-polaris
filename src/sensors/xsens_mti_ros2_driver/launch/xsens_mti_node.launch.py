@@ -57,11 +57,11 @@ def generate_launch_description():
         name="static_tf_base_to_imu",
         arguments=[
             "--x",
-            "0.049",
+            "0.01816",   # CAD 2026-12-10 (Onshape BASE_LINK of Origin); was 0.049, -0.0088, 0.076
             "--y",
-            "-0.0088",
+            "-0.00869",
             "--z",
-            "0.076",
+            "0.077",
             "--roll",
             "0.0",
             "--pitch",

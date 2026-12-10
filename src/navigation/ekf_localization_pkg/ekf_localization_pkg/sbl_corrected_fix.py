@@ -66,7 +66,7 @@ class SblCorrectedFix(Node):
         P("corrected_topic", "/waterlinked_ugps/navsatfix_corrected")
         P("own_topic", "/waterlinked_ugps/navsatfix_own")
         P("status_topic", "/sbl_corrected/status")
-        P("locator_lever_arm", [-0.614, 0.0, 0.197])   # base_link -> sbl_link (sensors launch static TF)
+        P("locator_lever_arm", [-0.661783, 0.00025, 0.198384])   # base_link -> sbl_link (sensors launch static TF)
         P("near_field_m", 2.5)
         P("depth_max_age_s", 2.0)
         P("use_own_depth", True)              # A: our pressure depth for the horizontal range (False: box z)

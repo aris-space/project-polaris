@@ -66,11 +66,11 @@ def _build_nodes(context):
         name="static_tf_base_to_sbl",
         arguments=[
             "--x",
-            "-0.614",
+            "-0.661783",   # CAD 2026-12-10 (Onshape BASE_LINK of Origin); was -0.614
             "--y",
-            "-0.000086",
+            "0.00025",
             "--z",
-            "0.197",
+            "0.198384",
             "--roll",
             "0.0",
             "--pitch",

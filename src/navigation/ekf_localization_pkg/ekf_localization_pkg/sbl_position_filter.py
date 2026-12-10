@@ -117,7 +117,7 @@ class SblPositionFilter(Node):
         P("topside_lon", 0.0)
         P("topside_heading_deg", 0.0)
         P("receiver_depth_m", 0.35)                     # depth of the receiver array below the surface
-        P("locator_lever_arm", [-0.614, 0.0, 0.197])   # base_link -> sbl_link
+        P("locator_lever_arm", [-0.661783, 0.00025, 0.198384])   # base_link -> sbl_link
         P("gnss_lever_arm", [0.0, 0.0, 0.0])           # base_link -> GNSS antenna (for the surface calibration)
         # corrections
         P("sound_speed_correction", True)
