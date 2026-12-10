@@ -27,10 +27,12 @@ Outputs:
   - Visualisation (odom frame, every tick, for RViz: config/mpc.rviz):
       mpc/planar/plan              nav_msgs/Path    predicted vehicle poses over the horizon
       mpc/planar/reference_points  nav_msgs/Path    p_ref(theta_k): the path points the solver chose
-      mpc/planar/markers           MarkerArray      error vector per stage (predicted position ->
-                                                    its reference point), projection point theta_0,
-                                                    and a text with e_c, heading error, speed, v_ref
-    The plan is drawn at the vehicle's depth, so it overlays the vehicle in 3D.
+      mpc/planar/markers           MarkerArray      predicted positions and reference points as
+                                                    points, and the error vector per stage (predicted
+                                                    position -> its reference point)
+    All of it is drawn VIZ_LIFT above the path plane (z = 0) or the vehicle, whichever is higher,
+    so the top-down view shows it on top. The error numbers are not drawn: they are in
+    mpc/planar/debug (for Foxglove).
 
 Rate: one solve per dt of mpc.yaml (0.2 s -> 5 Hz), since the warm start shifts the plan by exactly
 one stage per tick. Changing dt in mpc.yaml is the only change needed for another rate (see there).
@@ -65,6 +67,7 @@ from mpc_controller.path import ArcLengthPath
 
 WEIGHT_KEYS = ("tol_contouring", "tol_lag", "tol_heading", "tol_speed", "tol_normal_speed",
                "tol_progress_speed", "progress_reward", "terminal_factor")
+VIZ_LIFT = 0.05        # m, visualisation drawn this far above the path / vehicle (see docstring)
 
 
 def yaw_of(q):
@@ -238,7 +241,7 @@ class MpcNode(Node):
         if X is None or len(X) == 0:
             return
         X = np.asarray(X, dtype=float).reshape(-1, 7)
-        z = self.odom.pose.pose.position.z                    # draw at the vehicle's depth
+        z = max(self.odom.pose.pose.position.z, 0.0) + VIZ_LIFT   # on top of path and vehicle
         header = Header()
         header.stamp = self.get_clock().now().to_msg()
         header.frame_id = self.odom_frame
@@ -252,33 +255,26 @@ class MpcNode(Node):
         self.plan_pub.publish(plan)
         self.refpts_pub.publish(refpts)
 
+        def pts(xy):
+            return [Point(x=float(q[0]), y=float(q[1]), z=float(z)) for q in xy]
+
         markers = MarkerArray()
         err = Marker(header=header, ns="mpc", id=0, type=Marker.LINE_LIST, action=Marker.ADD)
-        err.scale.x = 0.02
+        err.scale.x = 0.03
         err.color = _color(1.0, 0.5, 0.0)
-        for x, p in zip(X, refs):                             # predicted position -> its reference point
-            err.points += [Point(x=float(x[0]), y=float(x[1]), z=float(z)),
-                           Point(x=float(p[0]), y=float(p[1]), z=float(z))]
-        err.pose.orientation.w = 1.0
-        markers.markers.append(err)
-
-        proj = Marker(header=header, ns="mpc", id=1, type=Marker.SPHERE, action=Marker.ADD)
-        proj.pose.position.x, proj.pose.position.y, proj.pose.position.z = float(refs[0][0]), float(refs[0][1]), float(z)
-        proj.pose.orientation.w = 1.0
-        proj.scale.x = proj.scale.y = proj.scale.z = 0.12
-        proj.color = _color(0.1, 0.9, 0.1)
-        markers.markers.append(proj)
-
-        text = Marker(header=header, ns="mpc", id=2, type=Marker.TEXT_VIEW_FACING, action=Marker.ADD)
-        text.pose.position.x, text.pose.position.y = float(X[0][0]), float(X[0][1])
-        text.pose.position.z = float(z) + 0.6
-        text.pose.orientation.w = 1.0
-        text.scale.z = 0.18
-        text.color = _color(1.0, 1.0, 1.0)
-        ok = "" if out["tau"] is not None else "  SOLVE FAILED"
-        text.text = (f"e_c {out['e_c']:+.2f} m  psi err {math.degrees(out['e_psi']):+.1f} deg\n"
-                     f"v {out['v_par']:.2f} / v_ref {out['v_ref']:.2f} m/s  theta {out['theta0']:.1f} m{ok}")
-        markers.markers.append(text)
+        for a, b in zip(pts(X[:, :2]), pts(refs)):           # predicted position -> its reference point
+            err.points += [a, b]
+        predicted = Marker(header=header, ns="mpc", id=1, type=Marker.POINTS, action=Marker.ADD)
+        predicted.scale.x = predicted.scale.y = 0.06
+        predicted.color = _color(0.24, 0.55, 1.0)
+        predicted.points = pts(X[:, :2])
+        reference = Marker(header=header, ns="mpc", id=2, type=Marker.POINTS, action=Marker.ADD)
+        reference.scale.x = reference.scale.y = 0.06
+        reference.color = _color(0.16, 0.86, 0.31)
+        reference.points = pts(refs)
+        for m in (err, predicted, reference):
+            m.pose.orientation.w = 1.0
+            markers.markers.append(m)
         self.marker_pub.publish(markers)
 
     def _publish_debug(self, out, tau, state_age, stamp):
