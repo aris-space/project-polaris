@@ -192,9 +192,9 @@ def generate_launch_description():
         executable="dual_gnss_heading",
         name="dual_gnss_heading",
         output="screen",
-        # TEMPORARY until gnss_antennas.yaml is filled: antennas on the centre line, rear -> front along +x,
-        # 0.4-1.2 m apart. Ignored automatically once the frames are set.
-        parameters=[{"assume_x_baseline": True, "assumed_baseline_min_m": 0.4, "assumed_baseline_max_m": 1.2}],
+        # Antenna frames from the CAD (gnss_antennas.yaml, 2026-12-10): the temporary "assume on the x axis"
+        # mode is off. Baseline tolerance 0.08 m: CAD 0.798 m vs measured RTK 0.747-0.779 m (phase centre).
+        parameters=[{"assume_x_baseline": False, "baseline_tol_m": 0.08}],
         respawn=True,
         respawn_delay=2.0,
         condition=IfCondition(start_dual_gnss_heading_arg_value),
