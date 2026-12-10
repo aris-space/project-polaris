@@ -69,3 +69,35 @@ def test_weights_switch_terms_off():
     mpc.set_weights(w)
     x, _ = run(mpc, F, np.zeros(6), 20)
     assert abs(x[0]) < 0.05
+
+
+def test_thruster_limits_follow_the_voltage():
+    """Per-thruster limits from the vehicle's thrust tables: lower voltage, lower limits; the solver
+    respects them, and changing them needs no rebuild."""
+    from mpc_controller.actuation import Actuation, load_thrusters_config
+
+    act = Actuation(load_thrusters_config(CONFIG / "thrusters.yaml"), CONFIG / "thrusters")
+    cfg = load_mpc_config(CONFIG / "mpc.yaml")
+    F = make_rk4(build_dynamics(load_vehicle_params(CONFIG / "vehicle.yaml")), cfg["horizon"]["dt"])
+    mpc = MPCC(F, cfg, allocation=act.B)
+    mpc.set_path(ArcLengthPath.from_points(*demo_paths.scurve()[:1], v_ref=0.4))
+
+    # Without the tau_max box (mpc.yaml), which is tighter than these thrusters at any voltage.
+    mpc.tau_max = np.full(3, 1e3)
+    mpc.set_thruster_limits(*act.force_limits(25.2))
+    high = mpc.wrench_limits()
+    mpc.set_thruster_limits(*act.force_limits(20.0))
+    low = mpc.wrench_limits()
+    assert np.all(low < high)
+    mpc.tau_max = np.asarray(cfg["limits"]["tau_max"], dtype=float)
+
+    # Tight limits (a quarter of the 20 V table): forces per thruster stay inside them.
+    f_min, f_max = act.force_limits(20.0)
+    f_min, f_max = f_min / 4, f_max / 4
+    mpc.set_thruster_limits(f_min, f_max)
+    opti = mpc.opti
+    x, log = run(mpc, F, np.array([0.0, 1.0, 0.0, 0.0, 0.0, 0.0]), 20)
+    assert mpc.opti is opti                                   # no rebuild
+    for out in log:
+        f = np.linalg.solve(act.B, out["tau"])
+        assert np.all(f >= f_min - 1e-4) and np.all(f <= f_max + 1e-4)

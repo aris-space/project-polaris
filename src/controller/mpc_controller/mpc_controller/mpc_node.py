@@ -11,6 +11,10 @@ Inputs:
   - TF map -> odom: passed to the solver as a parameter (the path stays in map, no rebuild when
     the transform drifts). In the sim's ground-truth mode it is static.
   - /mode_control/mpc_enabled (latched): on a switch to enabled the warm start is reset.
+  - battery/state (sensor_msgs/BatteryState): when the voltage has changed by at least
+    voltage_deadband, the per-thruster force limits at that voltage (thrust tables of
+    thrusters_config, the same file as the actuation node's) are set as solver parameters.
+    Until the first message: the limits at fallback_voltage.
 
 Outputs:
   - mpc/planar/wrench (geometry_msgs/WrenchStamped, base_link FLU): force.x, force.y, torque.z.
@@ -18,6 +22,8 @@ Outputs:
     ArduSub (mpc_enabled and mode ALT_HOLD / STABILIZE).
   - mpc/planar/debug (custom_msgs/MpcDebug): solver stats, plan, tracking errors. Here the state
     has 7 entries per stage ([x, y, psi, u, v, r, theta]) and the input 4 ([X, Y, N, v_theta]).
+    u_max: largest pure surge, sway and yaw the constraints allow at the current voltage (both
+    directions, MPCC.wrench_limits), and v_theta_max.
   - Visualisation (odom frame, every tick, for RViz: config/mpc.rviz):
       mpc/planar/plan              nav_msgs/Path    predicted vehicle poses over the horizon
       mpc/planar/reference_points  nav_msgs/Path    p_ref(theta_k): the path points the solver chose
@@ -48,9 +54,11 @@ from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
+from sensor_msgs.msg import BatteryState
 from std_msgs.msg import Bool, ColorRGBA, Header
 from visualization_msgs.msg import Marker, MarkerArray
 
+from mpc_controller.actuation import Actuation, load_thrusters_config
 from mpc_controller.model import build_dynamics, load_vehicle_params, make_rk4
 from mpc_controller.mpc import MPCC, load_mpc_config
 from mpc_controller.path import ArcLengthPath
@@ -77,6 +85,9 @@ class MpcNode(Node):
         self.declare_parameter("segments", "curve")       # path.py: "curve" or "straight"
         self.declare_parameter("sample_step", 0.05)       # m, path.py dense sampling
         self.declare_parameter("odom_timeout", 0.5)       # s, older odometry -> no solve
+        self.declare_parameter("thrusters_config", str(share / "thrusters.yaml"))
+        self.declare_parameter("fallback_voltage", 22.2)  # V, 6S nominal, until battery/state arrives
+        self.declare_parameter("voltage_deadband", 0.05)  # V, smaller changes keep the limits (BMS: 0.1 V steps)
 
         self.cfg = load_mpc_config(self._param("mpc_config"))
         for key in WEIGHT_KEYS:                           # live-tunable, null in the yaml -> 0.0 (off)
@@ -87,7 +98,16 @@ class MpcNode(Node):
 
         self.dt = self.cfg["horizon"]["dt"]
         F = make_rk4(build_dynamics(load_vehicle_params(self._param("vehicle_config"))), self.dt)
-        self.mpc = MPCC(F, self.cfg)
+
+        # Thrust tables for the voltage-dependent force limits (None: no per-thruster limits).
+        self.actuation = Actuation(load_thrusters_config(self._param("thrusters_config")), share / "thrusters")
+        if not self.actuation.ready:
+            self.get_logger().error("No per-thruster force limits, thruster config incomplete: "
+                                    + ", ".join(self.actuation.missing))
+            self.actuation = None
+        self.mpc = MPCC(F, self.cfg, allocation=self.actuation.B if self.actuation else None)
+        self.voltage = None
+        self._set_voltage(self._param("fallback_voltage"), "fallback")
 
         self.odom = None
         self.odom_frame = self._param("odom_frame")
@@ -101,6 +121,7 @@ class MpcNode(Node):
         self.create_subscription(Path, "mpc/path", self.path_cb, latched)
         self.create_subscription(Odometry, self._param("odom_topic"), self.odom_cb, 10)
         self.create_subscription(Bool, "/mode_control/mpc_enabled", self.mpc_enabled_cb, latched)
+        self.create_subscription(BatteryState, "battery/state", self.battery_cb, 10)
         self.wrench_pub = self.create_publisher(WrenchStamped, "mpc/planar/wrench", 10)
         self.debug_pub = self.create_publisher(MpcDebug, "mpc/planar/debug", 10)
         self.plan_pub = self.create_publisher(Path, "mpc/planar/plan", 10)
@@ -145,6 +166,21 @@ class MpcNode(Node):
 
     def odom_cb(self, msg):
         self.odom = msg
+
+    def battery_cb(self, msg):
+        v = float(msg.voltage)
+        if math.isfinite(v) and v > 0.0 and abs(v - self.voltage) >= self._param("voltage_deadband"):
+            self._set_voltage(v, "battery/state")
+
+    def _set_voltage(self, voltage, source):
+        """Per-thruster force limits at this voltage -> solver parameters (no rebuild)."""
+        self.voltage = voltage
+        if self.actuation is None:
+            return
+        self.mpc.set_thruster_limits(*self.actuation.force_limits(voltage))
+        lim = self.mpc.wrench_limits()
+        self.get_logger().info(f"Thruster limits at {voltage:.2f} V ({source}): pure X/Y/N up to "
+                               f"{lim[0]:.1f} N, {lim[1]:.1f} N, {lim[2]:.1f} N m")
 
     def mpc_enabled_cb(self, msg):
         if msg.data and not self.mpc_enabled:
@@ -266,7 +302,7 @@ class MpcNode(Node):
         d.u_plan = np.asarray(st["u_plan"], dtype=float).ravel().tolist()
         v_theta = out["v_theta"] if out["v_theta"] is not None else 0.0
         d.u_applied = [float(v) for v in tau] + [float(v_theta)]
-        d.u_max = [float(v) for v in self.mpc.tau_max] + [float(self.cfg["limits"]["v_theta_max"])]
+        d.u_max = [float(v) for v in self.mpc.wrench_limits()] + [float(self.cfg["limits"]["v_theta_max"])]
         d.cross_track_error = out["e_c"]
         d.heading_error = out["e_psi"]
         d.speed_error = out["v_par"] - out["v_ref"]

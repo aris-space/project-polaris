@@ -31,7 +31,12 @@ Formulation (Liniger, Domahidi & Morari 2015, with a speed reference and a headi
   stops at theta = L.
 
   Constraints: x_0 = measured state, theta_0 = projection of the measured position onto the path,
-  |tau| <= tau_max, total thrust limit, 0 <= v_theta <= v_theta_max, 0 <= theta <= L.
+  |tau| <= tau_max, total thrust limit, 0 <= v_theta <= v_theta_max, 0 <= theta <= L, and with an
+  allocation B (tau = B f, planar thrusters) per thruster f_min(V) <= B^-1 tau <= f_max(V): the
+  thrust each thruster can give at the battery voltage V (thrust tables, actuation.py). Asymmetric
+  (reverse is weaker) and updated by set_thruster_limits when the voltage changes, no rebuild.
+  tau_max stays fixed (mpc.yaml): it also normalises the effort cost and the total thrust limit,
+  which should not change their meaning while the battery drains.
 
 The path enters the problem as CasADi interpolants (bspline) of p_ref, t and linear for v_ref,
 sampled from path.ArcLengthPath. The plan is fixed per mission, so the problem is (re)built once
@@ -69,8 +74,10 @@ def bryson(tol):
 
 
 class MPCC:
-    def __init__(self, F, cfg):
-        """F: discrete vehicle step from model.make_rk4 (6 states, 3 inputs); cfg: dict from mpc.yaml."""
+    def __init__(self, F, cfg, allocation=None):
+        """F: discrete vehicle step from model.make_rk4 (6 states, 3 inputs); cfg: dict from mpc.yaml;
+        allocation: optional 3 x 3 matrix B with tau = B f for the planar thrusters (actuation.py).
+        With it, the per-thruster force limits are constraints (set_thruster_limits)."""
         self.F = F
         self.cfg = cfg
         self.dt = cfg["horizon"]["dt"]
@@ -79,6 +86,10 @@ class MPCC:
         self.opti = None
         self.weights = dict(cfg["weights"])
         self.tau_max = np.asarray(cfg["limits"]["tau_max"], dtype=float)
+        self.A = None if allocation is None else np.linalg.inv(np.asarray(allocation, dtype=float))
+        self.f_min = self.f_max = None              # per-thruster limits [N], set_thruster_limits
+        if self.A is not None:                      # until a voltage is known: effectively no limit
+            self.f_min, self.f_max = np.full(len(self.A), -1e6), np.full(len(self.A), 1e6)
         self.alpha, self.offset = 0.0, np.zeros(2)   # map -> odom: p_odom = R(alpha) p_map + offset
         self.theta_prev = None                       # last projection, centre of the next search window
         self._X_guess = self._U_guess = None
@@ -126,6 +137,9 @@ class MPCC:
         }
         for name in ("q_c", "q_l", "q_psi", "q_v", "q_n", "q_theta", "gamma", "terminal"):
             P[name] = opti.parameter()
+        if self.A is not None:
+            P["f_min"], P["f_max"] = opti.parameter(len(self.A)), opti.parameter(len(self.A))
+            A = ca.DM(self.A)
 
         c, s = P["rot"][0], P["rot"][1]                      # cos, sin of the map -> odom angle
 
@@ -157,6 +171,8 @@ class MPCC:
             opti.subject_to(X[6, k + 1] == X[6, k] + U[3, k] * dt)
             opti.subject_to(opti.bounded(-P["tau_max"], tau, P["tau_max"]))
             opti.subject_to(ca.sumsqr(tau / P["tau_max"]) <= frac**2 * 3)
+            if self.A is not None:                           # thrust per thruster at the battery voltage
+                opti.subject_to(opti.bounded(P["f_min"], ca.mtimes(A, tau), P["f_max"]))
         opti.subject_to(opti.bounded(0.0, U[3, :], cfg["limits"]["v_theta_max"]))
         opti.subject_to(opti.bounded(0.0, X[6, :], self.path.length))
 
@@ -178,6 +194,8 @@ class MPCC:
                     {"print_level": sol["print_level"], "max_iter": sol["max_iter"], "sb": "yes"})
         self.set_weights(self.weights)
         self.set_tau_max(self.tau_max)
+        if self.A is not None:
+            self.set_thruster_limits(self.f_min, self.f_max)
         self.set_transform(self.alpha, self.offset)
 
     def reset(self):
@@ -206,6 +224,31 @@ class MPCC:
         self.tau_max = np.asarray(tau_max, dtype=float)
         if self.opti is not None:
             self.opti.set_value(self.par["tau_max"], self.tau_max)
+
+    def set_thruster_limits(self, f_min, f_max):
+        """Force limits per planar thruster [N] (allocation order), e.g. Actuation.force_limits(V).
+        Used from the next solve on; kept across set_path."""
+        if self.A is None:
+            raise RuntimeError("no allocation given to MPCC: per-thruster limits are not part of the problem")
+        self.f_min, self.f_max = np.asarray(f_min, dtype=float), np.asarray(f_max, dtype=float)
+        if self.opti is not None:
+            self.opti.set_value(self.par["f_min"], self.f_min)
+            self.opti.set_value(self.par["f_max"], self.f_max)
+
+    def wrench_limits(self):
+        """Largest pure surge, sway and yaw (each alone, the others 0) the constraints allow, as
+        |value| reachable in both directions: min(tau_max, thruster limits). For MpcDebug.u_max."""
+        lim = self.tau_max.copy()
+        if self.A is None:
+            return lim
+        for j in range(3):
+            a = self.A[:, j]                                 # thruster forces per unit of axis j
+            for sign in (1.0, -1.0):
+                with np.errstate(divide="ignore"):
+                    s = np.where(sign * a > 0, self.f_max / (sign * a),
+                                 np.where(sign * a < 0, self.f_min / (sign * a), np.inf))
+                lim[j] = min(lim[j], float(np.min(s)))
+        return lim
 
     def set_transform(self, alpha, offset):
         """map -> odom: p_odom = R(alpha) p_map + offset (yaw and translation of the TF)."""

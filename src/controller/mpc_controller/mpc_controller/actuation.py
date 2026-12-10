@@ -160,6 +160,14 @@ class Actuation:
         f = np.linalg.solve(self.B, np.asarray(tau, dtype=float))
         return dict(zip(self.planar, f))
 
+    def force_limits(self, voltage):
+        """(f_min, f_max) per planar motor [N] at the battery voltage, in planar_motors order:
+        max reverse (< 0) and max forward thrust from each motor's table. For the MPC's constraints."""
+        if not self.ready:
+            raise RuntimeError("Actuation not configured, missing: " + ", ".join(self.missing))
+        lim = np.array([self.curves[m].force_limits(voltage) for m in self.planar])
+        return lim[:, 0], lim[:, 1]
+
     def command(self, tau, voltage):
         """tau [X, Y, N] (FLU) + battery voltage [V] -> (MANUAL_CONTROL values, details for debugging)."""
         if not self.ready:
