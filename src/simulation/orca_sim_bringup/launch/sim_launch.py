@@ -317,11 +317,19 @@ def generate_launch_description():
             condition=UnlessCondition(ground_truth),
         ),
 
-        # The vehicle's MAVLink bridge, unmodified.
-        IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(
-                os.path.join(mavlink_bridge_dir, 'launch', 'mavlink_bridge.launch.py')),
-        ),
+        # The vehicle's MAVLink bridge, unmodified. Only one sim-specific parameter is added from
+        # outside: Gazebo's heading is true (imu_yaw_correction runs with yaw_offset_deg 0), so
+        # there is nothing to calibrate, and ros2_receiver would otherwise never forward external
+        # nav. Then EKF3 (EK3_SRC1_POSZ 6) gets no depth and ALT_HOLD drives the vehicle into the
+        # floor. The settle check stays on. When exercising the yaw calibration with
+        # sim_imu_node's initial_yaw_offset_deg, set it back to true on /ros2_receiver.
+        GroupAction([
+            SetParameter('extnav_require_heading_calibration', False),
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(
+                    os.path.join(mavlink_bridge_dir, 'launch', 'mavlink_bridge.launch.py')),
+            ),
+        ]),
 
         # Inputs of orca_nav2/IceApproachTaskExecutor, as on the vehicle:
         # mode_control_node mirrors the Pixhawk heartbeat mode on /mode_control/current_mode
