@@ -10,7 +10,8 @@ Inputs:
     the state [x, y, psi, u, v, r] the model uses.
   - TF map -> odom: passed to the solver as a parameter (the path stays in map, no rebuild when
     the transform drifts). In the sim's ground-truth mode it is static.
-  - /mode_control/mpc_enabled (latched): on a switch to enabled the warm start is reset.
+  - /mode_control/mpc_enabled (latched): the MPC solves only while this is on (engaged). On a switch
+    to enabled the warm start is reset, so every engagement starts cold.
   - battery/state (sensor_msgs/BatteryState): when the voltage has changed by at least
     voltage_deadband, the per-thruster force limits at that voltage (thrust tables of
     thrusters_config, the same file as the actuation node's) are set as solver parameters.
@@ -18,8 +19,12 @@ Inputs:
 
 Outputs:
   - mpc/planar/wrench (geometry_msgs/WrenchStamped, base_link FLU): force.x, force.y, torque.z.
-    Published every tick, zero after a failed solve. The actuation node decides whether it reaches
-    ArduSub (mpc_enabled and mode ALT_HOLD / STABILIZE).
+    Published every tick while engaged, zero after a failed solve. Never while disengaged: the
+    actuation node additionally checks mpc_enabled and mode ALT_HOLD / STABILIZE.
+  - /mpc/status (diagnostic_msgs/DiagnosticStatus, latched, published on change): level OK = ready
+    to be engaged (or engaged and fine), WARN = not ready, message = the reason. mode_control_node
+    refuses /mode_control/mpc_start unless OK and disengages the MPC when it leaves OK, e.g. with
+    the message PATH_FINISHED.
   - mpc/planar/debug (custom_msgs/MpcDebug): solver stats, plan, tracking errors. Here the state
     has 7 entries per stage ([x, y, psi, u, v, r, theta]) and the input 4 ([X, Y, N, v_theta]).
     u_max: largest pure surge, sway and yaw the constraints allow at the current voltage (both
@@ -34,8 +39,20 @@ Outputs:
     so the top-down view shows it on top. The error numbers are not drawn: they are in
     mpc/planar/debug (for Foxglove).
 
+Engaged vs disengaged (see mode_control_node, /mode_control/mpc_start):
+  - Disengaged: no solving. A wrench computed but not applied would be misleading in the logs and
+    would corrupt anything that compares commanded force with observed motion (a disturbance
+    estimator would "see" a disturbance equal to the unapplied force). Only ONE preview solve per
+    new path, per disengagement and per ~/preview call, from the current state: plan and debug
+    are published for a look in Foxglove, no wrench, and the warm start is discarded afterwards.
+  - Engaged: one solve per tick. End of path: theta within end_tolerance of the path length and
+    the speed below end_speed -> status PATH_FINISHED, upon which mode_control_node disengages.
+
 Rate: one solve per dt of mpc.yaml (0.2 s -> 5 Hz), since the warm start shifts the plan by exactly
 one stage per tick. Changing dt in mpc.yaml is the only change needed for another rate (see there).
+
+Preview again from the current position (e.g. after driving to the start):
+  ros2 service call /mpc_node/preview std_srvs/srv/Trigger
 
 Weights can be changed live (same names as in mpc.yaml; a tolerance <= 0 switches the term off):
   ros2 param set /mpc_node tol_contouring 0.2
@@ -48,8 +65,10 @@ from pathlib import Path as FsPath
 import numpy as np
 import rclpy
 import tf2_ros
+from rclpy.executors import ExternalShutdownException
 from ament_index_python.packages import get_package_share_directory
 from custom_msgs.msg import MpcDebug
+from diagnostic_msgs.msg import DiagnosticStatus
 from geometry_msgs.msg import Point, PoseStamped, WrenchStamped
 from nav_msgs.msg import Odometry, Path
 from rcl_interfaces.msg import SetParametersResult
@@ -58,6 +77,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from sensor_msgs.msg import BatteryState
 from std_msgs.msg import Bool, ColorRGBA, Header
+from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker, MarkerArray
 
 from mpc_controller.actuation import Actuation, load_thrusters_config
@@ -67,6 +87,8 @@ from mpc_controller.path import ArcLengthPath
 
 WEIGHT_KEYS = ("tol_contouring", "tol_lag", "tol_heading", "tol_speed", "tol_normal_speed",
                "tol_progress_speed", "progress_reward", "terminal_factor")
+PATH_FINISHED = "path finished"   # /mpc/status message at the end of the path (mode_control_node matches it)
+PREVIEW_RETRY = 2.0    # s, retry period of a failed preview solve
 VIZ_LIFT = 0.05        # m, visualisation drawn this far above the path / vehicle (see docstring)
 
 
@@ -91,6 +113,8 @@ class MpcNode(Node):
         self.declare_parameter("thrusters_config", str(share / "thrusters.yaml"))
         self.declare_parameter("fallback_voltage", 22.2)  # V, 6S nominal, until battery/state arrives
         self.declare_parameter("voltage_deadband", 0.05)  # V, smaller changes keep the limits (BMS: 0.1 V steps)
+        self.declare_parameter("end_tolerance", 0.15)     # m, theta this close to the path length ...
+        self.declare_parameter("end_speed", 0.1)          # m/s, ... at this speed or slower: path finished
 
         self.cfg = load_mpc_config(self._param("mpc_config"))
         for key in WEIGHT_KEYS:                           # live-tunable, null in the yaml -> 0.0 (off)
@@ -117,6 +141,9 @@ class MpcNode(Node):
         self.map_frame = self._param("map_frame")
         self.path_frame = None
         self.mpc_enabled = False
+        self.preview_due = None        # monotonic time of the next preview solve, None: none due
+        self.finished = False          # end of path detected while engaged: no more solves
+        self.status = None             # (ready, message) last published on /mpc/status
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
 
@@ -130,6 +157,9 @@ class MpcNode(Node):
         self.plan_pub = self.create_publisher(Path, "mpc/planar/plan", 10)
         self.refpts_pub = self.create_publisher(Path, "mpc/planar/reference_points", 10)
         self.marker_pub = self.create_publisher(MarkerArray, "mpc/planar/markers", 10)
+        self.status_pub = self.create_publisher(DiagnosticStatus, "/mpc/status", latched)
+        self.create_service(Trigger, "~/preview", self.preview_srv)
+        self._set_status(False, "no path")
         self.create_timer(self.dt, self.control_cb)
         self.get_logger().info(f"MPC node started, {1.0 / self.dt:.0f} Hz, waiting for a path on mpc/path")
 
@@ -163,6 +193,9 @@ class MpcNode(Node):
             self.get_logger().error(f"Path rejected: {e}")
             return
         self.path_frame = frame
+        self.mpc.reset()
+        self.finished = False
+        self.preview_due = time.monotonic()
         self.get_logger().info(
             f"New path: {len(points)} points, {path.length:.1f} m, max |kappa| {path.max_abs_curvature:.2f} 1/m; "
             f"problem built in {time.perf_counter() - start:.2f} s")
@@ -186,9 +219,38 @@ class MpcNode(Node):
                                f"{lim[0]:.1f} N, {lim[1]:.1f} N, {lim[2]:.1f} N m")
 
     def mpc_enabled_cb(self, msg):
-        if msg.data and not self.mpc_enabled:
+        if msg.data != self.mpc_enabled:
             self.mpc.reset()                              # the vehicle moved without us: start cold
+            self.finished = False
+            if msg.data:
+                self.get_logger().info("MPC engaged")
+            else:
+                self.get_logger().info("MPC disengaged, solving stopped")
+                self.preview_due = time.monotonic()       # show the plan from where it stopped
         self.mpc_enabled = msg.data
+
+    def preview_srv(self, request, response):
+        if self.mpc_enabled:
+            response.success, response.message = False, "MPC engaged, it is solving anyway"
+        elif self.mpc.path is None:
+            response.success, response.message = False, "no path"
+        else:
+            self.preview_due = time.monotonic()
+            response.success, response.message = True, "preview solve on the next tick, see /mpc/status"
+        return response
+
+    def _set_status(self, ready, message):
+        """Publish /mpc/status on a change only (latched)."""
+        if self.status == (ready, message):
+            return
+        self.status = (ready, message)
+        s = DiagnosticStatus(name="mpc", message=message)
+        s.level = DiagnosticStatus.OK if ready else DiagnosticStatus.WARN
+        self.status_pub.publish(s)
+        if ready or message == PATH_FINISHED:     # (rclpy: one severity per log call site)
+            self.get_logger().info(f"MPC {'ready' if ready else 'not ready'}: {message}")
+        else:
+            self.get_logger().warning(f"MPC not ready: {message}")
 
     def _transform(self):
         """(alpha, offset) of map -> odom, or None if not available yet."""
@@ -197,43 +259,94 @@ class MpcNode(Node):
         try:
             tf = self.tf_buffer.lookup_transform(self.odom_frame, self.path_frame, Time())
         except tf2_ros.TransformException as e:
-            self.get_logger().warn(f"No TF {self.path_frame} -> {self.odom_frame}: {e}",
-                                   throttle_duration_sec=5.0)
+            self.get_logger().warning(f"No TF {self.path_frame} -> {self.odom_frame}: {e}",
+                                      throttle_duration_sec=5.0)
             return None
         t = tf.transform.translation
         return yaw_of(tf.transform.rotation), np.array([t.x, t.y])
 
     # --- Control loop ----------------------------------------------------------------------------
 
-    def control_cb(self):
-        if self.mpc.path is None or self.odom is None:
-            return
+    def _inputs(self):
+        """Measured state x0, or (None, reason) if odometry or TF is missing. Sets the transform."""
+        if self.mpc.path is None:
+            return None, "no path"
+        if self.odom is None:
+            return None, "no odometry"
         stamp = Time.from_msg(self.odom.header.stamp)
         state_age = (self.get_clock().now() - stamp).nanoseconds / 1e9
         if state_age > self._param("odom_timeout"):
-            self.get_logger().warn(f"Odometry {state_age:.2f} s old, not solving", throttle_duration_sec=5.0)
-            return
+            return None, f"odometry older than {self._param('odom_timeout'):g} s"
         transform = self._transform()
         if transform is None:
-            return
+            return None, f"no TF {self.path_frame} -> {self.odom_frame}"
         self.mpc.set_transform(*transform)
-
         o = self.odom
         x0 = [o.pose.pose.position.x, o.pose.pose.position.y, yaw_of(o.pose.pose.orientation),
               o.twist.twist.linear.x, o.twist.twist.linear.y, o.twist.twist.angular.z]
+        return (x0, stamp, state_age), None
+
+    def _at_end(self, x0, theta):
+        """End of path: theta near the path length and (nearly) stopped."""
+        return (theta >= self.mpc.path.length - self._param("end_tolerance")
+                and math.hypot(x0[3], x0[4]) <= self._param("end_speed"))
+
+    def control_cb(self):
+        inputs, reason = self._inputs()
+        if inputs is None:
+            self._set_status(False, reason)
+            return
+        x0, stamp, state_age = inputs
+
+        if self.mpc_enabled:
+            if self.finished:                             # until mode_control_node disengages us
+                return
+            out = self._solve(x0, stamp, state_age, publish_wrench=True)
+            if self._at_end(x0, out["theta0"]):
+                self.finished = True
+                self.get_logger().info(
+                    f"End of path reached: theta {out['theta0']:.2f} of {self.mpc.path.length:.2f} m, "
+                    f"speed {math.hypot(x0[3], x0[4]):.2f} m/s")
+                self._set_status(False, PATH_FINISHED)
+            else:
+                self._set_status(True, "engaged")
+            return
+
+        # Disengaged: no solving, except a due preview. Global projection (no warm start kept).
+        theta = self.mpc.project(x0[0:2])
+        if self._at_end(x0, theta):
+            self._set_status(False, PATH_FINISHED)
+            return
+        if self.preview_due is not None and time.monotonic() >= self.preview_due:
+            out = self._solve(x0, stamp, state_age, publish_wrench=False)
+            self.mpc.reset()                              # the engagement starts cold
+            if out["tau"] is None:
+                self.preview_due = time.monotonic() + PREVIEW_RETRY
+                self._set_status(False, f"preview solve failed ({out['stats']['return_status']})")
+                return
+            self.preview_due = None
+            self.get_logger().info(
+                f"Preview: cross-track {out['e_c']:.2f} m, heading error {math.degrees(out['e_psi']):.0f} deg, "
+                f"first wrench X {out['tau'][0]:.1f} N, Y {out['tau'][1]:.1f} N, N {out['tau'][2]:.1f} N m")
+        if self.status is not None and self.status[1].startswith("preview solve failed"):
+            return                                        # stays not ready until a preview succeeds
+        self._set_status(True, "ready, path loaded")
+
+    def _solve(self, x0, stamp, state_age, publish_wrench):
         out = self.mpc.solve(x0)
         tau = out["tau"] if out["tau"] is not None else np.zeros(3)
         if out["tau"] is None:
-            self.get_logger().warn(f"Solve failed ({out['stats']['return_status']}), zero wrench",
-                                   throttle_duration_sec=2.0)
-
-        w = WrenchStamped()
-        w.header.stamp = self.get_clock().now().to_msg()
-        w.header.frame_id = "base_link"
-        w.wrench.force.x, w.wrench.force.y, w.wrench.torque.z = (float(v) for v in tau)
-        self.wrench_pub.publish(w)
+            self.get_logger().warning(f"Solve failed ({out['stats']['return_status']}), zero wrench",
+                                      throttle_duration_sec=2.0)
+        if publish_wrench:
+            w = WrenchStamped()
+            w.header.stamp = self.get_clock().now().to_msg()
+            w.header.frame_id = "base_link"
+            w.wrench.force.x, w.wrench.force.y, w.wrench.torque.z = (float(v) for v in tau)
+            self.wrench_pub.publish(w)
         self._publish_debug(out, tau, state_age, stamp)
         self._publish_viz(out)
+        return out
 
     def _publish_viz(self, out):
         """Plan, reference points and error vectors in odom (see module docstring)."""
@@ -323,7 +436,7 @@ def main(args=None):
     node = MpcNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

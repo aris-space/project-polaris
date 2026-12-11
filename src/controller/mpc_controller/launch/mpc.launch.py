@@ -20,6 +20,12 @@ plan is visible directly in the Gazebo GUI, not just RViz -- ros_gz_bridge has n
 visualization_msgs/Marker. Sim-only: leave it false on the real vehicle.
 
 The dummy path starts at (start_x, start_y, start_yaw) in map; put it where the vehicle is.
+
+The MPC starts disengaged: no solving, one preview solve per path (plan in Foxglove/RViz, status on
+/mpc/status). Engage and disengage with one service call each (Foxglove Service Call panel):
+  ros2 service call /mode_control/mpc_start std_srvs/srv/Trigger   # checks, arms, ALT_HOLD, engages
+  ros2 service call /mode_control/mpc_stop  std_srvs/srv/Trigger   # stays armed in ALT_HOLD
+At the end of the path, on disarm, on a mode change or on stale odometry it disengages by itself.
 """
 
 from launch import LaunchDescription

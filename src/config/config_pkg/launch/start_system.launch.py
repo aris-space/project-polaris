@@ -3,6 +3,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -12,6 +13,7 @@ from config_pkg.constants import Comms, Logs
 def generate_launch_description():
     config_pkg_dir = get_package_share_directory("config_pkg")
     ice_estimates_pkg_dir = get_package_share_directory("ice_estimates")
+    mpc_controller_pkg_dir = get_package_share_directory("mpc_controller")
 
     use_navsat_transform_arg_value = LaunchConfiguration("use_navsat_transform")
     use_global_ekf_arg_value = LaunchConfiguration("use_global_ekf")
@@ -60,6 +62,17 @@ def generate_launch_description():
         PythonLaunchDescriptionSource(
             os.path.join(config_pkg_dir, "launch", "launch_health_check.launch.py")
         )
+    )
+
+    # Planar MPC (mpc_node + actuation_node), disengaged: it waits for a path on mpc/path and only
+    # drives after /mode_control/mpc_start (mode_control_node). The actuation node sends nothing to
+    # the Pixhawk while mpc_enabled is false, so ALT_HOLD / STABILIZE stay with the joystick.
+    mpc_launch = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(mpc_controller_pkg_dir, "launch", "mpc.launch.py")
+        ),
+        launch_arguments={"dummy_path": "false"}.items(),
+        condition=IfCondition(LaunchConfiguration("mpc")),
     )
 
     foxglove_node = Node(
@@ -149,11 +162,20 @@ def generate_launch_description():
                     "(its gps_fix_topic default is /fix as well)."
                 ),
             ),
+            DeclareLaunchArgument(
+                "mpc",
+                default_value="true",
+                description=(
+                    "Start the planar MPC (mpc_node, actuation_node) disengaged. Engage with "
+                    "/mode_control/mpc_start once a path is on mpc/path."
+                ),
+            ),
             manual_control_launch,
             sensors_launch,
             navigation_launch,
             archimedes_measurement_launch,
             health_check_launch,
+            mpc_launch,
             foxglove_node,
             recorder_controller_node,
         ]

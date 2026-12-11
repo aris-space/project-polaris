@@ -14,6 +14,7 @@
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>pressure_pose_pkg</exec_depend>
   <exec_depend>keller_26x_pkg</exec_depend>
+  <exec_depend>mpc_controller</exec_depend>
 
   <depend>rclpy</depend>
   <depend>std_msgs</depend>

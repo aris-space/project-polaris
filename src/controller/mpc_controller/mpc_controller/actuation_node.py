@@ -39,6 +39,7 @@ Test without the MPC (publish faster than once per planar timeout, else it goes 
 from pathlib import Path
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import WrenchStamped
@@ -99,7 +100,7 @@ class ActuationNode(Node):
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(WrenchStamped, "mpc/planar/wrench", self.planar_cb, 10)
         self.create_subscription(BatteryState, "battery/state", self.battery_cb, 10)
-        self.create_subscription(String, "/mode_control/current_mode", self.mode_cb, 10)
+        self.create_subscription(String, "/mode_control/current_mode", self.mode_cb, latched)
         self.create_subscription(Bool, "/mode_control/mpc_enabled", self.mpc_enabled_cb, latched)
 
         self.manual_control_pub = self.create_publisher(Int16MultiArray, "/pixhawk/manual_control", 10)
@@ -189,7 +190,7 @@ def main(args=None):
     node = ActuationNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
