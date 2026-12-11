@@ -33,6 +33,7 @@ Run:
   # compute, do not write:  --ros-args -p apply:=false
 """
 
+import sys
 import math
 import time
 
@@ -90,8 +91,8 @@ class SblHeadingCalibration(Node):
         self.crab_max_deg = float(p("crab_max_deg", 20.0).value)
         self.crab_min_samples = int(p("crab_min_samples", 5).value)
 
-        self.min_distance_m = float(p("min_distance_m", 3.0).value)
-        self.collect_timeout_s = float(p("collect_timeout_s", 30.0).value)
+        self.min_distance_m = float(p("min_distance_m", 20.0).value)
+        self.collect_timeout_s = float(p("collect_timeout_s", 90.0).value)
         self.std_max = float(p("std_max", 5.0).value)
         self.min_fixes = int(p("min_fixes", 8).value)
         self.min_sbl_length_m = float(p("min_sbl_length_m", 2.0).value)
@@ -293,6 +294,7 @@ class SblHeadingCalibration(Node):
             ok = False
 
         if not ok:
+            self.aborted = True
             print("\nABORT: pre-checks failed "
                   "(if GNSS-related: calibration failed due to uncalibrated GNSS).\n")
             return
@@ -345,6 +347,7 @@ class SblHeadingCalibration(Node):
 
         qbad = self._quality_reasons(quality)
         if qbad:
+            self.aborted = True
             print(f"\nABORT: leg quality insufficient ({'; '.join(qbad)}).\n")
             return
 
@@ -354,6 +357,7 @@ class SblHeadingCalibration(Node):
     def _compute_heading(self):
         n = len(self._sbl_xy)
         if n < 2:
+            self.aborted = True
             print("ABORT: no SBL fixes collected (position invalid / box not pinging).\n")
             return None
         gamma, length, ratio = fit_course(self._sbl_xy)
@@ -403,15 +407,18 @@ class SblHeadingCalibration(Node):
     def _write_and_verify(self, theta_correct):
         cfg = self._get_json(self.heading_endpoint)
         if not isinstance(cfg, dict):
+            self.aborted = True
             print(f"\nABORT: could not GET {self.heading_endpoint}.\n")
             return
         if self.heading_key not in cfg:
+            self.aborted = True
             print(f"\nABORT: '{self.heading_key}' not in {self.heading_endpoint}. "
                   f"Full config for inspection:\n{cfg}\n")
             return
 
         gps, comp = cfg.get("gps"), cfg.get("compass")
         if self.require_static_mode and not (gps == "static" and comp == "static"):
+            self.aborted = True
             print(f"\nABORT: topside not in static mode (gps={gps!r}, compass={comp!r}). "
                   "Set GPS & Compass to 'Static' in the GUI, then re-run.\n")
             return
@@ -468,6 +475,9 @@ def main(args=None):
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
+    # Non-zero exit on ABORT so the start-up panel does not show "finished cleanly".
+    if getattr(node, "aborted", False):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

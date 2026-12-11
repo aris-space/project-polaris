@@ -162,6 +162,15 @@ def parse_health_value(text: str) -> str:
     return "idle"
 
 
+def abort_line(lines):
+    """Last line of a process output that reports an ABORT (calibration scripts), else None."""
+    for line in reversed(lines or []):
+        txt = line.strip()
+        if "ABORT:" in txt:
+            return txt[:300]
+    return None
+
+
 class ProcessRun:
     """One running (or finished) subprocess of an action."""
 
@@ -264,6 +273,14 @@ class StartupManager(Node):
             self.v[name] = fn(msg) if fn else msg
         return cb
 
+    def _on_dvl_velocity(self, msg):
+        self._keep("dvl")(msg)
+        # DVL clock: receive time - header stamp (the A50 stamps with its own clock; without NTP it can be
+        # years off -> the global EKF drops every DVL message, lake 12-11).
+        st = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        if st > 0.0:
+            self.v["dvl_clock_s"] = self.get_clock().now().nanoseconds * 1e-9 - st
+
     def _fresh(self, name, max_age=FRESH_S) -> bool:
         return name in self.t and time.monotonic() - self.t[name] < max_age
 
@@ -284,7 +301,7 @@ class StartupManager(Node):
             sub(UBXNavPVT, "/gnss2/ubx_nav_pvt", self._keep("pvt_front"), sd)
         sub(String, "/gnss/selector_status", self._keep("gnss_sel", lambda m: json.loads(m.data)), LATCHED)
         if Dvl is not None:
-            sub(Dvl, "/sensors/dvl/velocity", self._keep("dvl"), sd)
+            sub(Dvl, "/sensors/dvl/velocity", self._on_dvl_velocity, sd)
         if State is not None:
             sub(State, "/pixhawk/heartbeat", self._keep("hb"), sd)
         sub(PoseWithCovarianceStamped, "/sensors/pressure/pose_enu",
@@ -528,8 +545,13 @@ class StartupManager(Node):
                 code = run.proc.returncode
                 tail = run.tail()
                 status = "stopped" if run.stop_requested else ("ok" if code == 0 else "failed")
+                # A script ABORT is a failure even if `ros2 launch` exits 0; show its reason, not the
+                # launch's "process has finished cleanly" (step 7, lake 12-11).
+                abort = abort_line(tail)
+                if abort and status == "ok":
+                    status = "failed"
                 self.last[key] = {"status": status,
-                                  "message": (tail[-1] if tail else "") or f"exit code {code}",
+                                  "message": abort or (tail[-1] if tail else "") or f"exit code {code}",
                                   "time_s": time.time(), "exit_code": code}
         self._poll_dvl_config()
         self._publish_state()
@@ -751,7 +773,25 @@ def check_dvl(m):
         else:
             beams = getattr(m.v["dvl"], "num_good_beams", None)
             rows.append(row("ok" if beams is not None and beams >= 4 else "warn", "beams", f"{beams} good"))
+            rows.append(dvl_clock_row(m.v.get("dvl_clock_s")))
     return rows
+
+
+DVL_CLOCK_MAX_S = 1.0
+
+
+def dvl_clock_row(offset_s):
+    """Receive time - DVL stamp. Normal ~0.1 s (pool 12-10); years off without NTP (lake 12-11)."""
+    if offset_s is None:
+        return row("idle", "DVL clock", "no stamp yet")
+    if abs(offset_s) <= DVL_CLOCK_MAX_S:
+        return row("ok", "DVL clock", f"stamps {offset_s:+.2f} s behind the Jetson")
+    if abs(offset_s) > 86400.0:
+        txt = f"{offset_s / 86400.0:+.0f} days"
+    else:
+        txt = f"{offset_s:+.1f} s"
+    return row("fail", "DVL clock",
+               f"DVL time off by {txt} — global EKF drops the DVL. Set NTP / time on the DVL web page")
 
 
 def check_gnss_heading(m):
@@ -789,6 +829,10 @@ def check_heading_cal(m):
         detail += f" · {_ago(float(res['time_s']))}"
     if st == "aborted":
         detail += f" — {res.get('reason', '')}"
+    if st in ("rejected_turned", "rejected_crab"):
+        # Not applied (imu_yaw_correction reject_suspect): the old offset is still in use.
+        detail = (f"REJECTED, not applied — {res.get('reason', '')}; offset stays "
+                  f"{res.get('offset_applied_deg')}° · hold still and calibrate again")
     return [row(lvl, "heading calibration", detail), gnss_row]
 
 

@@ -63,6 +63,8 @@ crab_correction             Subtract the DVL crab angle from the bearing (defaul
 odom_topic                  Body-frame velocity source (default /odometry/filtered/local)
 crab_min_speed_mps          Min mean body speed to trust the crab angle (default 0.05)
 crab_max_deg                Larger crab angles are not applied, status warn_crab (default 20)
+reject_suspect              If true (default), warn_turned / warn_crab results are NOT applied:
+                            status rejected_turned / rejected_crab + reason, old offset kept
 heading_source              auto | dual_antenna | course (default auto)
 dual_heading_topic          Default /gnss/heading
 dual_heading_sigma_max_deg  Max 1-sigma of one dual-antenna epoch (default 3.0; per epoch
@@ -171,6 +173,8 @@ class ImuYawCorrection(Node):
         super().__init__("imu_yaw_correction")
 
         self.declare_parameter("yaw_offset_deg", 0.0)
+        # Suspect calibrations (warn_turned / warn_crab) are not applied (status rejected_*).
+        self.declare_parameter("reject_suspect", True)
         self.declare_parameter("input_topic", "/imu/data")
         self.declare_parameter("output_topic", "/imu/data_corrected")
         self.declare_parameter("gps_topic", "/fix")
@@ -564,21 +568,30 @@ class ImuYawCorrection(Node):
         new_offset_deg = math.degrees(diff_wrapped)
         old_offset_deg = math.degrees(self._yaw_offset_rad)
 
-        # Apply via parameter; the on-set callback updates the rotation cache.
-        self._applying_calibration = True
-        try:
-            self.set_parameters([
-                Parameter("yaw_offset_deg", Parameter.Type.DOUBLE, new_offset_deg)
-            ])
-        finally:
-            self._applying_calibration = False
-
         max_spread = float(self.get_parameter("max_yaw_spread_deg").value)
         status = "ok" if spread_deg <= max_spread else "warn_turned"
         if status == "ok" and not crab_ok:
             status = "warn_crab"
+        reason = None
+        if status != "ok" and bool(self.get_parameter("reject_suspect").value):
+            # Suspect result (vehicle turned / crab too large): keep the old offset (lake 12-11: two
+            # warn_turned results with IMU spread ~26 deg were applied and corrupted the heading).
+            status = "rejected_turned" if status == "warn_turned" else "rejected_crab"
+            reason = (f"IMU yaw spread {spread_deg:.1f}° > {max_spread:g}° (vehicle turned)"
+                      if status == "rejected_turned" else f"crab not usable ({crab_info})")
+        if not status.startswith("rejected"):
+            # Apply via parameter; the on-set callback updates the rotation cache.
+            self._applying_calibration = True
+            try:
+                self.set_parameters([
+                    Parameter("yaw_offset_deg", Parameter.Type.DOUBLE, new_offset_deg)
+                ])
+            finally:
+                self._applying_calibration = False
         self._publish_result(
             status=status,
+            reason=reason,
+            applied=not status.startswith("rejected"),
             source=source_str,
             heading_source=self._cal_mode,
             dual_unavailable_reason=self._cal_dual_unavailable,
@@ -592,6 +605,12 @@ class ImuYawCorrection(Node):
             crab_info=crab_info,
             **src_info,
         )
+        if status.startswith("rejected"):
+            # Offset unchanged -> no new calibration record (same as an abort).
+            self.get_logger().warn(
+                f"Yaw calibration REJECTED ({reason}); offset stays {old_offset_deg:+.2f}° "
+                f"(candidate {new_offset_deg:+.2f}°). Hold the vehicle still and calibrate again.")
+            return
         # Stamped record (time + value): window = IMU stamps of the first and last yaw sample.
         self._publish_event(
             status, new_offset_deg,

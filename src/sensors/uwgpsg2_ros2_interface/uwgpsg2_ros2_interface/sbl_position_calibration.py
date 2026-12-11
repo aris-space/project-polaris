@@ -18,6 +18,7 @@ Run:
     ros2 run uwgpsg2_ros2_interface sbl_position_calibration
 """
 
+import sys
 import time
 
 import requests
@@ -186,6 +187,7 @@ class SblPositionCalibration(Node):
         else:
             print(f"  [OK] RTK gate satisfied")
         if not ok:
+            self.aborted = True
             print("\nABORT: GNSS RTK not ready.\n")
             return None
 
@@ -205,12 +207,14 @@ class SblPositionCalibration(Node):
 
         n = len(self._samples)
         if n < self.min_fixes:
+            self.aborted = True
             print(f"\nABORT: only {n} RTK fixes (< {self.min_fixes}); need a steadier RTK lock.\n")
             return None
         center = mean_latlon(self._samples)
         spread = max_spread_m(self._samples, center)
         print(f"\ntopside position: {center[0]:.7f}, {center[1]:.7f}  (spread {spread:.2f} m, {n} fixes)")
         if spread > self.max_spread_m:
+            self.aborted = True
             print(f"\nABORT: fixes too scattered (spread {spread:.2f} m > {self.max_spread_m} m).\n")
             return None
         return center
@@ -218,14 +222,17 @@ class SblPositionCalibration(Node):
     def _write_and_verify(self, target):
         cfg = self._get(self.endpoint)
         if not isinstance(cfg, dict):
+            self.aborted = True
             print(f"\nABORT: could not GET {self.endpoint}.\n")
             return
         gps, comp = cfg.get("gps"), cfg.get("compass")
         if self.require_static_mode and not (gps == "static" and comp == "static"):
+            self.aborted = True
             print(f"\nABORT: topside not in static mode (gps={gps!r}, compass={comp!r}). "
                   "Set GPS & Compass to 'Static' in the GUI, then re-run.\n")
             return
         if self.lat_key not in cfg or self.lon_key not in cfg:
+            self.aborted = True
             print(f"\nABORT: '{self.lat_key}'/'{self.lon_key}' not in {self.endpoint}. "
                   f"Full config:\n  {cfg}\n")
             return
@@ -274,6 +281,9 @@ def main(args=None):
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
+    # Non-zero exit on ABORT so the start-up panel does not show "finished cleanly".
+    if getattr(node, "aborted", False):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

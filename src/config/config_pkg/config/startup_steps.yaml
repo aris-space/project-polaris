@@ -124,7 +124,7 @@ steps:
 
   - id: sbl_heading
     label: "7 · SBL topside heading"
-    hint: "Needs the heading calibration, the DVL and live SBL fixes: drive one straight leg. Or set a known value."
+    hint: "Needs the heading calibration, the DVL and live SBL fixes: drive ONE straight leg of >= 20 m at <= 0.4 m/s (max 90 s). Or set a known value."
     requires: [heading_cal, dvl]
     checks: [sbl_heading]
     actions:

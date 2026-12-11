@@ -17,8 +17,8 @@ sbl_heading_calibration:
     imu_yaw_correction_node: '/imu_yaw_correction'                              # queried for yaw_offset_deg
 
     # Collection window
-    min_distance_m: 3.0        # stop after this much DVL distance
-    collect_timeout_s: 30.0    # ...or this long, whichever first
+    min_distance_m: 20.0       # stop after this much DVL distance
+    collect_timeout_s: 90.0    # ...or this long, whichever first
 
     # SBL fix gating + leg-quality gates
     std_max: 5.0               # reject fixes with acoustic std above this [m]
