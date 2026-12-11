@@ -8,11 +8,16 @@ Planar MPC chain: dummy path -> mpc_node -> mpc/planar/wrench -> actuation_node 
   ros2 launch mpc_controller mpc.launch.py thrusters:=thrusters_sim.yaml   # Gazebo sim: linear thrusters
   ros2 launch mpc_controller mpc.launch.py thrusters:=thrusters_sim.yaml rviz:=true   # + RViz (rviz/mpc.rviz)
   ros2 launch mpc_controller mpc.launch.py thrusters:=thrusters_sim.yaml use_sim_time:=true rviz:=true   # Gazebo sim
+  ros2 launch mpc_controller mpc.launch.py thrusters:=thrusters_sim.yaml use_sim_time:=true gz_markers:=true  # + path in Gazebo
 
 In the Gazebo sim use_sim_time:=true: every sim node stamps with Gazebo's clock, and the MPC compares
 the odometry stamp with its own clock (odom_timeout). On wall time it would never solve.
 The thruster config sets both the actuation node's force -> PWM tables and the MPC's
 voltage-dependent per-thruster force limits.
+
+gz_markers:=true mirrors mpc/path into Gazebo's own marker system (gz_path_marker_node), so the
+plan is visible directly in the Gazebo GUI, not just RViz -- ros_gz_bridge has no mapping for
+visualization_msgs/Marker. Sim-only: leave it false on the real vehicle.
 
 The dummy path starts at (start_x, start_y, start_yaw) in map; put it where the vehicle is.
 """
@@ -42,6 +47,8 @@ def generate_launch_description():
                               description="Thruster config in mpc_controller/config (thrusters_sim.yaml in Gazebo)"),
         DeclareLaunchArgument("use_sim_time", default_value="false",
                               description="true in the Gazebo sim (clock from /clock)"),
+        DeclareLaunchArgument("gz_markers", default_value="false",
+                              description="Mirror mpc/path into Gazebo's marker system (sim only)"),
     ]
     num = lambda name: ParameterValue(arg(name), value_type=float)  # noqa: E731
     sim_time = {"use_sim_time": ParameterValue(arg("use_sim_time"), value_type=bool)}
@@ -71,5 +78,10 @@ def generate_launch_description():
             package="mpc_controller", executable="actuation_node", name="actuation_node", output="screen",
             condition=IfCondition(arg("actuation")),
             parameters=[{"thrusters_config": thrusters}, sim_time],
+        ),
+        Node(
+            package="mpc_controller", executable="gz_path_marker_node", name="gz_path_marker_node", output="screen",
+            condition=IfCondition(arg("gz_markers")),
+            parameters=[sim_time],
         ),
     ])
