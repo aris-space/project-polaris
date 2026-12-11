@@ -211,7 +211,7 @@ class MavlinkBridgeSender(Node):
             ("SCALED_PRESSURE2", mavutil.mavlink.MAVLINK_MSG_ID_SCALED_PRESSURE2, 20000),          # 50 Hz
             ("ATTITUDE_QUATERNION", mavutil.mavlink.MAVLINK_MSG_ID_ATTITUDE_QUATERNION, 20000),    # 50 Hz
             ("PID_TUNING", getattr(mavutil.mavlink, "MAVLINK_MSG_ID_PID_TUNING", 194), 100000),    # 10 Hz
-            ("SERVO_OUTPUT_RAW", mavutil.mavlink.MAVLINK_MSG_ID_SERVO_OUTPUT_RAW, 100000),         # 10 Hz
+            ("SERVO_OUTPUT_RAW", mavutil.mavlink.MAVLINK_MSG_ID_SERVO_OUTPUT_RAW, 20000),          # 50 Hz
         ]
         self._streams_request_pending = False
         self._last_stream_request_s = 0.0
