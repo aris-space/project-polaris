@@ -39,7 +39,8 @@ from std_msgs.msg import Float64, String
 from ekf_localization_pkg.sbl_corrected_math import (
     cov_topside_to_en, en_to_latlon, navsat_covariance, rescale_about_centre, topside_to_en,
 )
-from ekf_localization_pkg.sbl_fusion_math import BOX_SOUND_SPEED_M_S, RangeSolveConfig, solve_from_ranges
+from ekf_localization_pkg.sbl_fusion_math import (
+    BOX_SOUND_SPEED_M_S, RangeSolveConfig, lever_from_mount_msg, solve_from_ranges)
 
 try:
     from custom_msgs.msg import SblRaw, SblReceiverConfig
@@ -66,7 +67,8 @@ class SblCorrectedFix(Node):
         P("corrected_topic", "/waterlinked_ugps/navsatfix_corrected")
         P("own_topic", "/waterlinked_ugps/navsatfix_own")
         P("status_topic", "/sbl_corrected/status")
-        P("locator_lever_arm", [-0.661783, 0.00025, 0.198384])   # base_link -> sbl_link (sensors launch static TF)
+        P("locator_lever_arm", [-0.661783, 0.00025, 0.198384])   # TOP mount; replaced by /sbl/mount (base_link -> sbl_link) (sensors launch static TF)
+        P("mount_topic", "/sbl/mount")   # latched JSON from uwgpsg2 sbl_mount (top / bottom)
         P("near_field_m", 2.5)
         P("depth_max_age_s", 2.0)
         P("use_own_depth", True)              # A: our pressure depth for the horizontal range (False: box z)
@@ -111,6 +113,7 @@ class SblCorrectedFix(Node):
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(Float64, str(g("sound_speed_topic")), self._on_c, latched)
+        self.create_subscription(String, str(g("mount_topic")), self._on_mount, latched)
         self.create_subscription(PoseWithCovarianceStamped, str(g("depth_topic")), self._on_depth,
                                  qos_profile_sensor_data)
         self.create_subscription(Vector3Stamped, str(g("quality_topic")), self._on_quality, 20)
@@ -134,6 +137,17 @@ class SblCorrectedFix(Node):
     def _count(self, key: str) -> None:
         self.counts[key] = self.counts.get(key, 0) + 1
 
+
+    def _on_mount(self, msg) -> None:
+        """SBL mount changed (top / bottom): new lever arm, incl. the locator depth below / above base_link."""
+        try:
+            mount, arm = lever_from_mount_msg(msg.data)
+        except ValueError as exc:
+            self.get_logger().error(f"ignoring /sbl/mount: {exc}")
+            return
+        if not np.allclose(arm, self.lever):
+            self.get_logger().info(f"SBL mount '{mount}': lever arm {self.lever.tolist()} -> {arm.tolist()}")
+        self.lever = arm
     def _on_c(self, m: Float64) -> None:
         if 1300.0 < m.data < 1700.0:
             self.c = float(m.data)
@@ -199,7 +213,7 @@ class SblCorrectedFix(Node):
     def _locator_depth(self) -> Optional[float]:
         if self.depth is None or time.time() - self.depth_t > self.depth_max_age:
             return None
-        return self.depth - float(self.lever[2])      # locator sits above base_link by lever z
+        return self.depth - float(self.lever[2])      # locator depth: lever z is up (+top, -bottom mount)
 
     def _fix(self, header, xy, cov_topside, status_ok: bool, std: Optional[float],
              depth_down: Optional[float] = None) -> NavSatFix:

@@ -61,7 +61,8 @@ from ekf_localization_pkg.sbl_fusion_math import (
     BOX_SOUND_SPEED_M_S, DEAD_RECKONING, SUBMERGED_SBL, SURFACE_GNSS, Candidate, ConsistencyConfig,
     ConsistencyWindow, FixedPolarModel, GnssQualityConfig, GnssQualityGate, HygieneConfig, ModeConfig,
     RangeSolveConfig, polar_sigmas_from_cov, solve_from_ranges, topside_cov_to_map, OdomBuffer, PolarErrorModel, SourceSelector, apply_similarity,
-    correct_horizontal_range, fit_similarity, fix_measurement, hygiene_reason, lever_arm_map_xy, polar_about,
+    correct_horizontal_range, fit_similarity, fix_measurement, hygiene_reason, lever_arm_map_xy, lever_from_mount_msg,
+    polar_about,
     polar_pseudo_measurement, sound_speed_freshwater, topside_to_map, yaw_pitch_roll_from_quat,
 )
 
@@ -117,7 +118,8 @@ class SblPositionFilter(Node):
         P("topside_lon", 0.0)
         P("topside_heading_deg", 0.0)
         P("receiver_depth_m", 0.35)                     # depth of the receiver array below the surface
-        P("locator_lever_arm", [-0.661783, 0.00025, 0.198384])   # base_link -> sbl_link
+        P("locator_lever_arm", [-0.661783, 0.00025, 0.198384])   # TOP mount; replaced by /sbl/mount (base_link -> sbl_link)
+        P("mount_topic", "/sbl/mount")   # latched JSON from uwgpsg2 sbl_mount (top / bottom)
         P("gnss_lever_arm", [0.0, 0.0, 0.0])           # base_link -> GNSS antenna (for the surface calibration)
         # corrections
         P("sound_speed_correction", True)
@@ -247,6 +249,7 @@ class SblPositionFilter(Node):
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(Float64, str(g("sound_speed_topic")), self._on_ss, latched)
+        self.create_subscription(String, str(g("mount_topic")), self._on_mount, latched)
         if self.fix_source in ("sbl_raw", "ranges"):
             if SblRaw is None:
                 raise RuntimeError("custom_msgs/SblRaw not available")
@@ -287,6 +290,17 @@ class SblPositionFilter(Node):
         self.pub_status.publish(String(data=json.dumps(d, default=float)))
 
     # ------------------------------------------------------------------ inputs
+
+    def _on_mount(self, msg) -> None:
+        """SBL mount changed (top / bottom): new lever arm, incl. the locator depth below / above base_link."""
+        try:
+            mount, arm = lever_from_mount_msg(msg.data)
+        except ValueError as exc:
+            self.get_logger().error(f"ignoring /sbl/mount: {exc}")
+            return
+        if not np.allclose(arm, self.lever):
+            self.get_logger().info(f"SBL mount '{mount}': lever arm {self.lever.tolist()} -> {arm.tolist()}")
+        self.lever = arm
     def _on_local(self, m: Odometry) -> None:
         t = _t(m.header.stamp)
         self.odom.add(t, m.pose.pose.position.x, m.pose.pose.position.y)

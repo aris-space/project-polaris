@@ -1,7 +1,7 @@
 """WaterLinked UGPS G2 (SBL) bottom-side interface.
 
-Static TF ``base_link`` -> ``sbl_link`` matches CAD (CENTER_OF_MASS_LINK -> SBL_LINK);
-assumes ``base_link`` coincides with center of mass (same as IMU/DVL/GNSS).
+Static TF ``base_link`` -> ``sbl_link`` comes from the sbl_mount node (launch argument ``sbl_mount``:=top|bottom,
+CAD values in uwgpsg2_ros2_interface/sbl_mount_math.py; switchable at runtime).
 """
 
 import os
@@ -59,35 +59,19 @@ def _build_nodes(context):
         respawn_delay=respawn_delay,
     )
 
-    # CAD: translation CENTER_OF_MASS_LINK -> SBL_LINK (Waterlinked), no rotation (m).
-    static_tf_base_to_sbl = Node(
-        package="tf2_ros",
-        executable="static_transform_publisher",
-        name="static_tf_base_to_sbl",
-        arguments=[
-            "--x",
-            "-0.661783",   # CAD 2026-12-10 (Onshape BASE_LINK of Origin); was -0.614
-            "--y",
-            "0.00025",
-            "--z",
-            "0.198384",
-            "--roll",
-            "0.0",
-            "--pitch",
-            "0.0",
-            "--yaw",
-            "0.0",
-            "--frame-id",
-            "base_link",
-            "--child-frame-id",
-            "sbl_link",
-        ],
+    # Static TF base_link -> sbl_link from the SBL mount (top / bottom, CAD values in sbl_mount_math.MOUNTS).
+    # Switchable at runtime (ros2 param set /sbl_mount mount bottom, or panel step 8) without a restart.
+    sbl_mount_node = Node(
+        package="uwgpsg2_ros2_interface",
+        executable="sbl_mount",
+        name="sbl_mount",
         output="screen",
+        parameters=[{"mount": LaunchConfiguration("sbl_mount").perform(context)}],
         respawn=respawn,
         respawn_delay=respawn_delay,
     )
 
-    return [waterlinked_localization_node, static_tf_base_to_sbl]
+    return [waterlinked_localization_node, sbl_mount_node]
 
 
 def generate_launch_description():
@@ -105,6 +89,14 @@ def generate_launch_description():
             "respawn_delay",
             default_value="2.0",
             description="Seconds to wait before restarting a crashed node.",
+        )
+    )
+
+    ld.add_action(
+        DeclareLaunchArgument(
+            "sbl_mount",
+            default_value="top",
+            description="SBL locator mount: top | bottom (static TF base_link -> sbl_link; switchable at runtime).",
         )
     )
 

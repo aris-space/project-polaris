@@ -88,6 +88,14 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument(
+                "sbl_mount",
+                default_value="top",
+                description=(
+                    "SBL locator mount: top | bottom. Passed down to the Waterlinked launch (sbl_mount node, "
+                    "static TF base_link -> sbl_link); switchable later without a restart (panel step 8)."
+                ),
+            ),
+            DeclareLaunchArgument(
                 "start_foxglove",
                 default_value="true",
                 description=(

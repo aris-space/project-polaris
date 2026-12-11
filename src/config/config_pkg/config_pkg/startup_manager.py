@@ -294,6 +294,7 @@ class StartupManager(Node):
         sub(String, "/imu_yaw_correction/calibration_result",
             self._keep("cal_result", lambda m: json.loads(m.data)), LATCHED)
         sub(String, "/sbl_quick_check/verdict", self._keep("sbl_verdict", lambda m: json.loads(m.data)), LATCHED)
+        sub(String, "/sbl/mount", self._keep("sbl_mount", lambda m: json.loads(m.data)), LATCHED)
         sub(String, "/sensors/water/state", self._keep("water", lambda m: json.loads(m.data)), LATCHED)
         sub(String, "/mission_status", self._keep("mission_status", lambda m: m.data), 10)
 
@@ -806,15 +807,25 @@ def check_sbl_heading(m):
     return rows
 
 
+def sbl_mount_row(mount_msg):
+    """Active SBL locator mount (sbl_mount node, /sbl/mount)."""
+    if mount_msg is None:
+        return row("warn", "SBL mount", "no /sbl/mount (sbl_mount node not running?)")
+    arm = mount_msg.get("lever_arm_m") or [float("nan")] * 3
+    return row("ok", "SBL mount", f"{str(mount_msg.get('mount', '?')).upper()} · locator z {arm[2]:+.3f} m "
+               "from base_link (switch: Set SBL mount)")
+
+
 def check_sbl_check(m):
+    mount = sbl_mount_row(m.v.get("sbl_mount"))
     v = m.v.get("sbl_verdict")
     if v is None:
-        return [row("idle", "SBL go/no-go", "no verdict yet (first after 30 s)")]
+        return [row("idle", "SBL go/no-go", "no verdict yet (first after 30 s)"), mount]
     lvl = {"OK": "ok", "DEGRADED": "warn"}.get(v.get("verdict"), "fail")
     detail = f"{v.get('verdict')} · {v.get('n_pings')} pings · {v.get('label') or '-'}"
     if v.get("reasons"):
         detail += " — " + "; ".join(v["reasons"])[:160]
-    return [row(lvl, "SBL go/no-go", detail)]
+    return [row(lvl, "SBL go/no-go", detail), mount]
 
 
 def _ekf_rows(m):

@@ -51,10 +51,11 @@ steps:
         kind: process
         long_running: true
         cmd: ["ros2", "launch", "config_pkg", "start_system.launch.py", "start_foxglove:=false",
-              "autonomy:=true", "sbl_line_file:={sbl_line_file}"]
+              "autonomy:=true", "sbl_line_file:={sbl_line_file}", "sbl_mount:={sbl_mount}"]
         args:
           - {name: sbl_line_file, label: "SBL line", type: choice, default: "sbl_line_goldbach.csv",
              choices: ["sbl_line_goldbach.csv", "sbl_line_goldbach_short.csv", "pool_mission.csv"]}
+          - {name: sbl_mount, label: "SBL mount", type: choice, default: "top", choices: ["top", "bottom"]}
       - id: health
         label: "Run health check"
         kind: service
@@ -143,7 +144,7 @@ steps:
 
   - id: sbl_check
     label: "8 · SBL go/no-go"
-    hint: "Verdict every 30 s (4 receivers, ~2 Hz). Label = what is checked now (station / mount); each 30 s window is saved under it. Reference = an earlier label to compare with (optional)."
+    hint: "Verdict every 30 s (4 receivers, ~2 Hz). Label = what is checked now (station / mount); each 30 s window is saved under it. Reference = an earlier label to compare with (optional). After the remount: Set SBL mount = bottom (no restart)."
     requires: [system]
     checks: [sbl_check]
     actions:
@@ -164,6 +165,14 @@ steps:
         args:
           - {name: label, label: "label", type: name, default: "station2_top"}
           - {name: reference, label: "reference (optional)", type: name_or_empty, default: ""}
+      - id: set_mount
+        label: "Set SBL mount"
+        kind: param
+        node: /sbl_mount
+        params: {mount: "{mount}"}
+        args:
+          - {name: mount, label: "mount", type: choice, default: "bottom", choices: ["top", "bottom"]}
+        confirm: "Switch the SBL locator mount (static TF base_link -> sbl_link and the SBL lever arm)?"
 
   - id: ekf
     label: "9 · EKF"
