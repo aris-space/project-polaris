@@ -54,3 +54,6 @@ CLAUDE.md
 *.toc
 *.bbl
 *.blg
+
+# acados generated solver code (regenerated at runtime)
+acados_generated/
