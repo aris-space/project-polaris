@@ -54,7 +54,8 @@ steps:
               "autonomy:=true", "sbl_line_file:={sbl_line_file}", "sbl_mount:={sbl_mount}"]
         args:
           - {name: sbl_line_file, label: "SBL line", type: choice, default: "sbl_line_goldbach.csv",
-             choices: ["sbl_line_goldbach.csv", "sbl_line_goldbach_short.csv", "pool_mission.csv"]}
+             choices: ["sbl_line_goldbach.csv", "sbl_line_goldbach_short.csv", "pool_mission.csv",
+                       "ice_measurement_goldbach_short.csv", "ice_measurement_goldbach_long.csv"]}
           - {name: sbl_mount, label: "SBL mount", type: choice, default: "top", choices: ["top", "bottom"]}
       - id: health
         label: "Run health check"

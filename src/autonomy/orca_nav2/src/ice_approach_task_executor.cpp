@@ -45,6 +45,9 @@ public:
 
     PARAMETER(node, plugin_name, rise_vel, 0.05)
     PARAMETER(node, plugin_name, press_vel, 0.03)
+    // true: HOLD sends a zero Twist instead of pressing up with press_vel (open-water test at the
+    // surface; zero velocities in GUIDED as a stand-in for position hold).
+    PARAMETER(node, plugin_name, hold_zero_vel, false)
     PARAMETER(node, plugin_name, descend_vel, 0.05)
     PARAMETER(node, plugin_name, crawl_dist_m, 0.15)
     PARAMETER(node, plugin_name, crawl_vel, 0.02)
@@ -115,7 +118,11 @@ public:
 
     const double delta_z_cap = delta_z_m_[curr_waypoint_index];
     const double hold_s = hold_s_[curr_waypoint_index];
-    const double pre_approach_z = curr_pose.pose.position.z;
+    // Depth to come back to after the approach: where the vehicle is on arrival, in the same
+    // frame as current_z_ (odom). curr_pose is the waypoint goal in the global frame (map),
+    // which can be offset from odom in z and is not reached exactly with a loose z tolerance.
+    (void)curr_pose;
+    const double pre_approach_z = current_z_.load();
 
     RCLCPP_INFO(
       logger_,
@@ -181,7 +188,8 @@ public:
       return false;
     }
 
-    // --- HOLD_CONTACT: light constant upward thrust for hold_s, one re-approach if lost. ---
+    // --- HOLD_CONTACT: light constant upward thrust (or zero velocity with hold_zero_vel) for
+    // hold_s, one re-approach if lost. ---
     rclcpp::Time hold_start_t = clock_->now();
     bool contact_lost = false;
     rclcpp::Time contact_lost_t = clock_->now();
@@ -226,7 +234,11 @@ public:
       } else {
         contact_lost = false;
       }
-      publishTwist(press_vel_);
+      if (hold_zero_vel_) {
+        publishZeroTwist();
+      } else {
+        publishTwist(press_vel_);
+      }
       sleepTick();
     }
 
@@ -252,6 +264,7 @@ private:
 
   double rise_vel_{};
   double press_vel_{};
+  bool hold_zero_vel_{};
   double descend_vel_{};
   double crawl_dist_m_{};
   double crawl_vel_{};

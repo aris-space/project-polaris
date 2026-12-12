@@ -104,7 +104,12 @@ def process_mission(
     """
     Read a mission CSV into map poses and parallel ``WaypointMeta`` rows.
 
-    Required columns: lat, lon, alt (degrees, degrees, meters; same alt datum as alt0).
+    Required columns: lat, lon, and alt and/or depth.
+
+    - alt - meters, same datum as alt0 (HAE); waypoint z = alt relative to the datum.
+    - depth - meters below the water surface (positive down); if set on a row, waypoint
+      z = -depth and alt is not used for z. Works because map z is the pressure depth
+      (surface = 0), so it does not depend on the datum altitude.
 
     NOTE on the vertical datum: the watchdog publishes /gnss_datum from u-blox
     /fix, whose altitude is HAE (WGS-84 ellipsoidal height). So CSV ``alt``
@@ -132,9 +137,10 @@ def process_mission(
         if reader.fieldnames is None:
             raise ValueError(f'Missing CSV header in {path}')
         fields = {h.strip().lower() for h in reader.fieldnames if h}
-        if not {'lat', 'lon', 'alt'}.issubset(fields):
+        if not {'lat', 'lon'}.issubset(fields) or not ({'alt', 'depth'} & fields):
             raise ValueError(
-                f'CSV must have columns lat,lon,alt (header row). Got: {reader.fieldnames!r}'
+                'CSV must have columns lat,lon and alt and/or depth (header row). '
+                f'Got: {reader.fieldnames!r}'
             )
 
         for row in reader:
@@ -146,11 +152,18 @@ def process_mission(
                 continue
             lat = float(lat_raw)
             lon = float(row_l['lon'])
-            alt = float(row_l['alt'])
+            depth_raw = (row_l.get('depth') or '').strip()
+            alt_raw = (row_l.get('alt') or '').strip()
+            if not depth_raw and not alt_raw:
+                raise ValueError(f'Row with lat={lat_raw} has neither alt nor depth in {path}')
+            # Horizontal position: from alt if given, else at the datum height.
+            alt = float(alt_raw) if alt_raw else alt0
             lat_rad, lon_rad = degrees_to_radians(lat, lon)
             x, y, z = wgs84_to_ecef(lat_rad, lon_rad, alt)
             dx, dy, dz = x - x0, y - y0, z - z0
             e, n, u = diff_ecef_to_enu(lat0_rad, lon0_rad, dx, dy, dz)
+            if depth_raw:
+                u = -abs(float(depth_raw))
             waypoints_enu.append(make_pose(e, n, u))
             meta_list.append(_meta_from_row(row_l))
 

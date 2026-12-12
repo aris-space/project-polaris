@@ -83,7 +83,6 @@ controller_server:
     progress_checker:
       plugin: "orca_nav2/ProgressChecker3D"
       radius: 0.5
-      time_allowance: 10.0
       angle_threshold: 0.3  # rad; yaw change that also counts as progress (in-place turns)
       time_allowance: 20.0  # pool: turning + slow surge ramp often needs >10 s to make 0.5 m (2026-10-15)
 
@@ -95,7 +94,7 @@ controller_server:
       # LAKE 2026-12-10: 0.8 (report d_goal). Pool test 12-10 used 0.2 ("reached" early + weak
       # braking from the surge dead band let it coast into the pool wall).
       xy_goal_tolerance: 0.8
-      z_goal_tolerance: 20.0
+      z_goal_tolerance: 0.2   # ice-approach test: arrive at the travel depth before rising
 
     # Controller parameters
     LongStraightLine:
@@ -303,6 +302,7 @@ waypoint_follower:
       plugin: "orca_nav2/IceApproachTaskExecutor"
       rise_vel: 0.05
       press_vel: 0.03
+      hold_zero_vel: true   # open-water test: zero Twist during HOLD at the surface (position-hold proxy)
       descend_vel: 0.05
       crawl_dist_m: 0.15
       crawl_vel: 0.02

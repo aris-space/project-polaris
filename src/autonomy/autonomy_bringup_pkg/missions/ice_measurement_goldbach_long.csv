@@ -1,0 +1,18 @@
+lat,lon,depth,up_down,delta_z_m,hold_s
+# ICE MEASUREMENT test (LONG, 10..50 m + off-axis/shore points 6-9) - Goldbach steg. Same waypoints as sbl_line_goldbach.csv.
+# Autonomy test of the ice approach (orca_nav2/IceApproachTaskExecutor) in open water: the top
+# ultrasonic sees the water surface like an ice ceiling, so ice_touch_detection reports "touching"
+# when the tower top reaches the surface.
+# depth = travel depth below the water surface [m] (map z = pressure depth, independent of the
+# GNSS datum altitude).
+# At every waypoint (up_down=1): rise until touching (at most delta_z_m=1.5 m, else abort),
+# hold contact for hold_s=20 s, descend back to the arrival depth, go to the next waypoint.
+47.3288821,8.5726119,1.5,1,1.5,20
+47.3288649,8.5724818,1.5,1,1.5,20
+47.3288478,8.5723517,1.5,1,1.5,20
+47.3288307,8.5722216,1.5,1,1.5,20
+47.3288135,8.5720915,1.5,1,1.5,20
+47.3290499,8.5724124,1.5,1,1.5,20
+47.3286758,8.5725197,1.5,1,1.5,20
+47.3289788,8.5726517,1.5,1,1.5,20
+47.3288025,8.5727022,1.5,1,1.5,20
