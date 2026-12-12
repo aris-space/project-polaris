@@ -7,8 +7,8 @@ collide with this node; this node opens only its own `port`.
   the target with CFG-VALSET (RAM) and reopen. Then configure UART1 (UBX + RTCM3 in, UBX out, NAV-PVT and
   NAV-HPPOSLLH every epoch, same measurement period as the main receiver so both epochs share the GPS time of week).
   The configuration goes to RAM only and is re-sent on every connect (a receiver power-cycle drops it).
-- Publishes in its namespace (launch: /gnss2): ubx_nav_pvt, ubx_nav_hp_pos_llh (same types as the main driver)
-  and fix (NavSatFix, sensor-data QoS like /fix).
+- Publishes in its namespace (launch: /gnss2): ubx_nav_pvt, ubx_nav_hp_pos_llh, ubx_nav_sat, ubx_nav_sig (same types
+  as the main driver) and fix (NavSatFix, sensor-data QoS like /fix).
 - Writes the RTCM corrections of the NTRIP client (/ntrip_client/rtcm) to the port, so it gets RTK like receiver 1.
 - No data for `silence_timeout_s` -> reconnect (re-detects the baud rate, re-configures).
 """
@@ -34,7 +34,8 @@ try:
 except ImportError:  # pragma: no cover
     RtcmMessage = None
 
-from ublox_ubx_msgs.msg import CarrSoln, GpsFix, PSMPVT, UBXNavHPPosLLH, UBXNavPVT
+from ublox_ubx_msgs.msg import (CarrSoln, GpsFix, PSMPVT, SatFlags, SatInfo, SigData, SigFlags, UBXNavHPPosLLH,
+                                UBXNavPVT, UBXNavSat, UBXNavSig)
 
 
 def default_port():
@@ -66,6 +67,20 @@ def hpposllh_to_msg(d, header):
     m.header = header
     for key, val in d.items():
         setattr(m, key, val)
+    return m
+
+
+def nav_sat_to_msg(d, header):
+    m = UBXNavSat(header=header, itow=d["itow"], version=d["version"], num_svs=d["num_svs"])
+    m.sv_info = [SatInfo(gnss_id=s["gnss_id"], sv_id=s["sv_id"], cno=s["cno"], elev=s["elev"], azim=s["azim"],
+                         pr_res=s["pr_res"], flags=SatFlags(**s["flags"])) for s in d["sv_info"]]
+    return m
+
+
+def nav_sig_to_msg(d, header):
+    m = UBXNavSig(header=header, itow=d["itow"], version=d["version"], num_sigs=d["num_sigs"])
+    m.sig_data = [SigData(**{k: v for k, v in s.items() if k != "sig_flags"}, sig_flags=SigFlags(**s["sig_flags"]))
+                  for s in d["sig_data"]]
     return m
 
 
@@ -108,6 +123,8 @@ class UbxSerialGnss(Node):
         self.pvt_pub = self.create_publisher(UBXNavPVT, "ubx_nav_pvt", qos)
         self.hp_pub = self.create_publisher(UBXNavHPPosLLH, "ubx_nav_hp_pos_llh", qos)
         self.fix_pub = self.create_publisher(NavSatFix, "fix", qos_profile_sensor_data)
+        self.sat_pub = self.create_publisher(UBXNavSat, "ubx_nav_sat", qos)
+        self.sig_pub = self.create_publisher(UBXNavSig, "ubx_nav_sig", qos)
         if RtcmMessage is not None:
             self.create_subscription(RtcmMessage, self.get_parameter("rtcm_topic").value, self._on_rtcm, 10)
         else:
@@ -239,6 +256,10 @@ class UbxSerialGnss(Node):
                     elif msg_id == ubx.ID_NAV_HPPOSLLH:
                         self._publish_hp(ubx.parse_nav_hpposllh(payload))
                         last_data = now
+                    elif msg_id == ubx.ID_NAV_SAT:
+                        self.sat_pub.publish(nav_sat_to_msg(ubx.parse_nav_sat(payload), self._header()))
+                    elif msg_id == ubx.ID_NAV_SIG:
+                        self.sig_pub.publish(nav_sig_to_msg(ubx.parse_nav_sig(payload), self._header()))
                 except ValueError as exc:
                     self.get_logger().warn(str(exc), throttle_duration_sec=10.0)
 

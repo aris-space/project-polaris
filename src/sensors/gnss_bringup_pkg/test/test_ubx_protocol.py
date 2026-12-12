@@ -118,3 +118,66 @@ def test_ack_parse_and_receiver_config():
     assert items[ubx.CFG_MSGOUT_UBX_NAV_PVT_UART1] == 1 and items[ubx.CFG_MSGOUT_UBX_NAV_HPPOSLLH_UART1] == 1
     assert items[ubx.CFG_RATE_MEAS] == 500
     ubx.valset(ubx.receiver_config(500))  # encodes without error
+
+
+def _sat_payload():
+    head = struct.pack("<IBBH", 123000, 1, 2, 0)
+    # SV 1: GPS 5, C/N0 42, elev 35, azim 270, pr_res -1.2 m, quality 7 (code+carrier), used, healthy (1),
+    # orbit source 1, eph available, RTCM corrections used (bit 17) + carrier range corr used (bit 21)
+    f1 = 7 | (1 << 3) | (1 << 4) | (1 << 8) | (1 << 11) | (1 << 17) | (1 << 21)
+    sv1 = struct.pack("<BBBbhhI", 0, 5, 42, 35, 270, -12, f1)
+    # SV 2: Galileo 11, low elevation, not used, only bit 15 (reserved) set -> no correction flag
+    sv2 = struct.pack("<BBBbhhI", 2, 11, 20, -3, 15, 0, 1 << 15)
+    return head + sv1 + sv2
+
+
+def test_parse_nav_sat():
+    d = ubx.parse_nav_sat(_sat_payload())
+    assert (d["itow"], d["version"], d["num_svs"]) == (123000, 1, 2)
+    s1, s2 = d["sv_info"]
+    assert (s1["gnss_id"], s1["sv_id"], s1["cno"], s1["elev"], s1["azim"], s1["pr_res"]) == (0, 5, 42, 35, 270, -12)
+    f = s1["flags"]
+    assert f["quality_ind"] == 7 and f["sv_used"] and f["health"] == 1 and f["orbit_source"] == 1 and f["eph_avail"]
+    assert f["rtcm_corr_used"] and f["cr_corr_used"] and not f["sbas_corr_used"] and not f["slas_corr_used"]
+    assert not f["pr_corr_used"] and not f["do_corr_used"]
+    assert s2["elev"] == -3 and not s2["flags"]["sv_used"]
+    assert not any(v for k, v in s2["flags"].items() if k.endswith("_corr_used"))
+
+
+def test_parse_nav_sig():
+    head = struct.pack("<IBBH", 456000, 0, 2, 0)
+    # L1 C/A of GPS 5 (sig 0) and L2 CL (sig 4); flags: healthy, pr used, cr used, cr corrections used
+    fl = 1 | (1 << 3) | (1 << 4) | (1 << 7)
+    s1 = struct.pack("<BBBBhBBBBH4x", 0, 5, 0, 0, -7, 44, 7, 4, 8, fl)
+    s2 = struct.pack("<BBBBhBBBBH4x", 0, 5, 4, 0, 3, 31, 5, 4, 8, 1 << 8)
+    d = ubx.parse_nav_sig(head + s1 + s2)
+    assert (d["itow"], d["num_sigs"]) == (456000, 2)
+    a, b = d["sig_data"]
+    assert (a["sig_id"], a["cno"], a["pr_res"], a["quality_ind"], a["corr_source"], a["iono_model"]) == (0, 44, -7, 7, 4, 8)
+    assert a["sig_flags"]["health"] == 1 and a["sig_flags"]["pr_used"] and a["sig_flags"]["cr_used"]
+    assert a["sig_flags"]["cr_corr_used"] and not a["sig_flags"]["do_corr_used"]
+    assert (b["sig_id"], b["cno"]) == (4, 31) and b["sig_flags"]["do_corr_used"] and not b["sig_flags"]["pr_used"]
+
+
+def test_nav_sat_sig_truncated():
+    with pytest.raises(ValueError):
+        ubx.parse_nav_sat(_sat_payload()[:-1])
+    with pytest.raises(ValueError):
+        ubx.parse_nav_sig(struct.pack("<IBBH", 0, 0, 1, 0))
+
+
+def test_receiver_config_has_sat_sig_and_fits_uart():
+    keys = dict(ubx.receiver_config())
+    assert keys[ubx.CFG_MSGOUT_UBX_NAV_SAT_UART1] == 1 and keys[ubx.CFG_MSGOUT_UBX_NAV_SIG_UART1] == 1
+    assert ubx.key_size(ubx.CFG_MSGOUT_UBX_NAV_SAT_UART1) == 1 and ubx.key_size(ubx.CFG_MSGOUT_UBX_NAV_SIG_UART1) == 1
+    # Worst case per 2 Hz epoch: 40 SVs, 120 signals, plus PVT + HPPOSLLH, 8 bytes framing each.
+    epoch = (8 + 92) + (8 + 36) + (8 + 8 + 12 * 40) + (8 + 8 + 16 * 120)
+    assert epoch * 2 < 0.5 * 115200 / 10  # < half of the UART (10 bits per byte)
+
+
+def test_stream_parser_mixed_with_sat():
+    pvt = ubx.frame(ubx.CLS_NAV, ubx.ID_NAV_PVT, bytes(92))
+    sat = ubx.frame(ubx.CLS_NAV, ubx.ID_NAV_SAT, _sat_payload())
+    p = ubx.UbxStreamParser()
+    got = p.feed(b"$GPGGA,junk\r\n" + pvt + sat[:10]) + p.feed(sat[10:])
+    assert [m for _, m, _ in got] == [ubx.ID_NAV_PVT, ubx.ID_NAV_SAT]

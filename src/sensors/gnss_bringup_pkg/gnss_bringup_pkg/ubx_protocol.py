@@ -16,6 +16,8 @@ CLS_ACK = 0x05
 CLS_CFG = 0x06
 ID_NAV_PVT = 0x07
 ID_NAV_HPPOSLLH = 0x14
+ID_NAV_SAT = 0x35
+ID_NAV_SIG = 0x43
 ID_ACK_NAK = 0x00
 ID_ACK_ACK = 0x01
 ID_CFG_VALSET = 0x8A
@@ -38,6 +40,9 @@ CFG_RATE_MEAS = 0x30210001
 CFG_RATE_NAV = 0x30210002
 CFG_MSGOUT_UBX_NAV_PVT_UART1 = 0x20910007  # *
 CFG_MSGOUT_UBX_NAV_HPPOSLLH_UART1 = 0x20910034
+# NAV-SAT / NAV-SIG: USB keys 0x20910018 / 0x20910348 in ubx_cfg_item_map.hpp; UART1 = USB - 2 (I2C, UART1, UART2, USB).
+CFG_MSGOUT_UBX_NAV_SAT_UART1 = 0x20910016  # *
+CFG_MSGOUT_UBX_NAV_SIG_UART1 = 0x20910346  # *
 
 # Value size from bits 28..30 of the key ID (u-blox "Configuration interface"): 1 = one bit stored in one byte,
 # 2 = one byte, 3 = two bytes, 4 = four bytes, 5 = eight bytes.
@@ -166,6 +171,56 @@ def parse_nav_hpposllh(p: bytes) -> dict:
     }
 
 
+def parse_nav_sat(p: bytes) -> dict:
+    """UBX-NAV-SAT: header 8 bytes + 12 bytes per satellite. Flag bits as in the u-blox interface description
+    (bit 15 reserved, correction flags from bit 16)."""
+    if len(p) < 8:
+        raise ValueError(f"NAV-SAT payload too short ({len(p)})")
+    itow, version, num_svs = struct.unpack_from("<IBB", p, 0)
+    if len(p) < 8 + 12 * num_svs:
+        raise ValueError(f"NAV-SAT payload {len(p)} < 8 + 12 x {num_svs}")
+    svs = []
+    for i in range(num_svs):
+        gnss_id, sv_id, cno, elev, azim, pr_res, fl = struct.unpack_from("<BBBbhhI", p, 8 + 12 * i)
+        svs.append({
+            "gnss_id": gnss_id, "sv_id": sv_id, "cno": cno, "elev": elev, "azim": azim, "pr_res": pr_res,
+            "flags": {
+                "quality_ind": fl & 0x07, "sv_used": bool(fl & 0x08), "health": (fl >> 4) & 0x03,
+                "diff_corr": bool(fl & 0x40), "smoothed": bool(fl & 0x80), "orbit_source": (fl >> 8) & 0x07,
+                "eph_avail": bool(fl & (1 << 11)), "alm_avail": bool(fl & (1 << 12)),
+                "ano_avail": bool(fl & (1 << 13)), "aop_avail": bool(fl & (1 << 14)),
+                "sbas_corr_used": bool(fl & (1 << 16)), "rtcm_corr_used": bool(fl & (1 << 17)),
+                "slas_corr_used": bool(fl & (1 << 18)), "spartn_corr_used": bool(fl & (1 << 19)),
+                "pr_corr_used": bool(fl & (1 << 20)), "cr_corr_used": bool(fl & (1 << 21)),
+                "do_corr_used": bool(fl & (1 << 22)), "clas_corr_used": bool(fl & (1 << 23)),
+            },
+        })
+    return {"itow": itow, "version": version, "num_svs": num_svs, "sv_info": svs}
+
+
+def parse_nav_sig(p: bytes) -> dict:
+    """UBX-NAV-SIG: header 8 bytes + 16 bytes per signal (C/N0 per signal, e.g. L1 / L2 / L5 separately)."""
+    if len(p) < 8:
+        raise ValueError(f"NAV-SIG payload too short ({len(p)})")
+    itow, version, num_sigs = struct.unpack_from("<IBB", p, 0)
+    if len(p) < 8 + 16 * num_sigs:
+        raise ValueError(f"NAV-SIG payload {len(p)} < 8 + 16 x {num_sigs}")
+    sigs = []
+    for i in range(num_sigs):
+        (gnss_id, sv_id, sig_id, freq_id, pr_res, cno, quality_ind, corr_source, iono_model,
+         fl) = struct.unpack_from("<BBBBhBBBBH", p, 8 + 16 * i)
+        sigs.append({
+            "gnss_id": gnss_id, "sv_id": sv_id, "sig_id": sig_id, "freq_id": freq_id, "pr_res": pr_res,
+            "cno": cno, "quality_ind": quality_ind, "corr_source": corr_source, "iono_model": iono_model,
+            "sig_flags": {
+                "health": fl & 0x03, "pr_smoothed": bool(fl & 0x04), "pr_used": bool(fl & 0x08),
+                "cr_used": bool(fl & 0x10), "do_used": bool(fl & 0x20), "pr_corr_used": bool(fl & 0x40),
+                "cr_corr_used": bool(fl & 0x80), "do_corr_used": bool(fl & 0x100),
+            },
+        })
+    return {"itow": itow, "version": version, "num_sigs": num_sigs, "sig_data": sigs}
+
+
 def hp_lat_lon_alt(d: dict):
     """Degrees, degrees, metres (ellipsoid) from a parsed HPPOSLLH dict (same formula as ublox_nav_sat_fix_hp)."""
     return (d["lat"] * 1e-7 + d["lat_hp"] * 1e-9,
@@ -174,7 +229,7 @@ def hp_lat_lon_alt(d: dict):
 
 
 def receiver_config(meas_period_ms: int = 500):
-    """VALSET items for the second receiver on UART1: UBX + RTCM3 in, UBX out only, PVT + HPPOSLLH every epoch."""
+    """VALSET items for the second receiver on UART1: UBX + RTCM3 in, UBX out only, PVT + HPPOSLLH + SAT + SIG every epoch."""
     return [
         (CFG_UART1INPROT_UBX, 1),
         (CFG_UART1INPROT_RTCM3X, 1),
@@ -183,6 +238,8 @@ def receiver_config(meas_period_ms: int = 500):
         (CFG_UART1OUTPROT_RTCM3X, 0),
         (CFG_MSGOUT_UBX_NAV_PVT_UART1, 1),
         (CFG_MSGOUT_UBX_NAV_HPPOSLLH_UART1, 1),
+        (CFG_MSGOUT_UBX_NAV_SAT_UART1, 1),   # per satellite C/N0, elevation, azimuth (~0.9 kB/s at 2 Hz)
+        (CFG_MSGOUT_UBX_NAV_SIG_UART1, 1),   # per signal C/N0 (~2 kB/s at 2 Hz); 115200 baud = 11.5 kB/s
         (CFG_RATE_MEAS, int(meas_period_ms)),
         (CFG_RATE_NAV, 1),
     ]
