@@ -190,3 +190,10 @@ export const IconDepth = (): ReactElement => (
     <path d="M12 9v11M8 16l4 4 4-4" />
   </Svg>
 );
+
+export const IconPin = (): ReactElement => (
+  <Svg>
+    <path d="M12 21s-6-5.3-6-10.5a6 6 0 0112 0C18 15.7 12 21 12 21z" />
+    <path d="M9.5 10.5l1.8 1.8 3.4-3.6" />
+  </Svg>
+);

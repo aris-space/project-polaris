@@ -769,6 +769,11 @@ export class MapController {
     this.#suppressViewEvents = false;
   }
 
+  /** Animated jump to a place at a fixed zoom (test sites). */
+  public flyTo(p: LatLon, zoom: number): void {
+    this.#map.flyTo(toLL(p), zoom, { duration: 1.2 });
+  }
+
   public centerOn(p: LatLon, minZoom = 17): void {
     this.#map.setView(toLL(p), Math.max(this.#map.getZoom(), minZoom), { animate: true });
   }

@@ -122,6 +122,18 @@ This works like the stock Map panel. Under **Vehicle position** in the panel set
 
 The marker becomes a heading arrow (course over ground) once the vehicle has moved 1.5 m; it holds its heading while stationary. The trail is cleared when you seek in a recording.
 
+## Test sites
+
+The pin button on the right (below fit / vehicle / follow) opens **Go to test site**. Click one and the map flies there, ready to plan:
+
+| Site | Where | Source of the coordinates |
+|---|---|---|
+| Goldbach | Lake Zurich, steg and SBL line | SBL line anchor (`missions/sbl_line_goldbach*.csv`) |
+| Pool IPZ | Innovation Park Zurich, pool | `missions/pool_mission.csv` |
+| Lake St. Moritz | whole lake | lake centre, west of the sim origin (`missions/default_mission_origin.json`) |
+
+It works in Plan and Watch mode, and turns off Follow vehicle so the map stays at the site. To add or change a site, edit `src/sites.ts`.
+
 ## Map
 
 You can choose a street map (OpenStreetMap), satellite imagery (Esri), or a **custom XYZ tile URL**, e.g. a local tile server for offline use at the lake. The panel UI follows Foxglove's light or dark theme.

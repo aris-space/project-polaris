@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.0
+
+- **Go to test site**: pin button on the right (under fit / vehicle / follow) with Goldbach (Lake Zurich,
+  steg / SBL line), Pool IPZ and Lake St. Moritz; the map flies there to plan a test or mission.
+  Works in Plan and Watch mode; turns Follow vehicle off. Sites live in `src/sites.ts`.
+
 ## 1.7.0
 
 - Every waypoint has its own **depth** (m below the surface, 0–30 m, 0.1 m resolution)

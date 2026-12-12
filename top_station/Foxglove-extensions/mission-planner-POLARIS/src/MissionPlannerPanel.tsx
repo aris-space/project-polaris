@@ -48,6 +48,7 @@ import {
   Tool,
 } from "./types";
 import { MissionMenu, UNTITLED } from "./ui/MissionMenu";
+import { SitesMenu } from "./ui/SitesMenu";
 import { StatusBar } from "./ui/StatusBar";
 import { ClearTarget, Toolbar, gnssUsable } from "./ui/Toolbar";
 import { WaypointInspector } from "./ui/WaypointInspector";
@@ -1126,6 +1127,16 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
           <IconFollow />
         </button>
       </div>
+
+      <SitesMenu
+        onGo={(site) => {
+          if (configRef.current.followVehicle) {
+            updateConfig({ followVehicle: false }); // otherwise follow would pull the map back
+          }
+          mapRef.current?.flyTo({ lat: site.lat, lon: site.lon }, site.zoom);
+          showToast(`Test site: ${site.name}`);
+        }}
+      />
 
       {!watch && validSelection?.kind === "path" && mission.path[validSelection.index] && (
         <WaypointInspector

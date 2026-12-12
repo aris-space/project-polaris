@@ -1259,6 +1259,66 @@
   color: var(--mp-fg-muted);
 }
 
+/* ---------- Test sites ---------- */
+
+.mp-sites {
+  position: absolute;
+  top: 194px; /* below the fit / vehicle / follow group */
+  right: 10px;
+  z-index: 1001;
+}
+.mp-sites-btn {
+  padding: 0;
+  overflow: hidden;
+}
+.mp-sites-btn .mp-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 0;
+}
+.mp-sites-btn .mp-btn[data-tip]:hover::after {
+  left: auto;
+  right: calc(100% + 10px);
+}
+.mp-sites-menu {
+  position: absolute;
+  top: 0;
+  right: calc(100% + 8px);
+  width: 230px;
+  padding: 4px;
+  background: var(--mp-bg-solid);
+  border: 1px solid var(--mp-border);
+  border-radius: 10px;
+  box-shadow: var(--mp-shadow);
+}
+.mp-site {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 7px;
+  background: none;
+  color: var(--mp-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mp-site:hover {
+  background: var(--mp-hover);
+}
+.mp-site-name {
+  font-weight: 600;
+}
+.mp-site-place {
+  color: var(--mp-fg-muted);
+  font-size: 11px;
+}
+
 /* ---------- Toast ---------- */
 
 .mp-toast {
