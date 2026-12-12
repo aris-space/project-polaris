@@ -32,9 +32,15 @@ Outputs:
   - Visualisation (odom frame, every tick, for RViz: config/mpc.rviz):
       mpc/planar/plan              nav_msgs/Path    predicted vehicle poses over the horizon
       mpc/planar/reference_points  nav_msgs/Path    p_ref(theta_k): the path points the solver chose
-      mpc/planar/markers           MarkerArray      predicted positions and reference points as
-                                                    points, and the error vector per stage (predicted
-                                                    position -> its reference point)
+      mpc/planar/markers           MarkerArray      one namespace per layer: "predicted" (orange
+                                                    spheres), "reference" (green spheres, p_ref(theta_k)),
+                                                    "error" (thin line predicted -> its reference point),
+                                                    "vehicle" (red sphere, current position). Only every
+                                                    viz_every-th stage plus the last; sphere size
+                                                    viz_point_size. "schedule" (blue spheres + lines):
+                                                    where the vehicle should be at stage k moving at v_ref
+                                                    from theta_0. "trail" (red line): measured positions
+                                                    of the last viz_trail_s seconds. All live parameters.
     All of it is drawn VIZ_LIFT above the path plane (z = 0) or the vehicle, whichever is higher,
     so the top-down view shows it on top. The error numbers are not drawn: they are in
     mpc/planar/debug (for Foxglove).
@@ -60,6 +66,7 @@ Weights can be changed live (same names as in mpc.yaml; a tolerance <= 0 switche
 
 import math
 import time
+from collections import deque
 from pathlib import Path as FsPath
 
 import numpy as np
@@ -115,6 +122,9 @@ class MpcNode(Node):
         self.declare_parameter("voltage_deadband", 0.05)  # V, smaller changes keep the limits (BMS: 0.1 V steps)
         self.declare_parameter("end_tolerance", 0.15)     # m, theta this close to the path length ...
         self.declare_parameter("end_speed", 0.1)          # m/s, ... at this speed or slower: path finished
+        self.declare_parameter("viz_every", 3)            # RViz markers: draw every n-th stage (live)
+        self.declare_parameter("viz_point_size", 0.08)    # m, sphere diameter of the RViz markers (live)
+        self.declare_parameter("viz_trail_s", 60.0)       # s, length of the drawn vehicle track (live)
 
         self.cfg = load_mpc_config(self._param("mpc_config"))
         for key in WEIGHT_KEYS:                           # live-tunable, null in the yaml -> 0.0 (off)
@@ -137,6 +147,7 @@ class MpcNode(Node):
         self._set_voltage(self._param("fallback_voltage"), "fallback")
 
         self.odom = None
+        self._trail = deque()                             # measured positions for the RViz track
         self.odom_frame = self._param("odom_frame")
         self.map_frame = self._param("map_frame")
         self.path_frame = None
@@ -196,6 +207,7 @@ class MpcNode(Node):
         self.mpc.reset()
         self.finished = False
         self.preview_due = time.monotonic()
+        self._trail.clear()                               # new path: start a new track
         self.get_logger().info(
             f"New path: {len(points)} points, {path.length:.1f} m, max |kappa| {path.max_abs_curvature:.2f} 1/m; "
             f"problem built in {time.perf_counter() - start:.2f} s")
@@ -371,24 +383,55 @@ class MpcNode(Node):
         def pts(xy):
             return [Point(x=float(q[0]), y=float(q[1]), z=float(z)) for q in xy]
 
-        markers = MarkerArray()
-        err = Marker(header=header, ns="mpc", id=0, type=Marker.LINE_LIST, action=Marker.ADD)
-        err.scale.x = 0.03
-        err.color = _color(1.0, 0.5, 0.0)
-        for a, b in zip(pts(X[:, :2]), pts(refs)):           # predicted position -> its reference point
-            err.points += [a, b]
-        predicted = Marker(header=header, ns="mpc", id=1, type=Marker.POINTS, action=Marker.ADD)
-        predicted.scale.x = predicted.scale.y = 0.06
-        predicted.color = _color(0.24, 0.55, 1.0)
-        predicted.points = pts(X[:, :2])
-        reference = Marker(header=header, ns="mpc", id=2, type=Marker.POINTS, action=Marker.ADD)
-        reference.scale.x = reference.scale.y = 0.06
-        reference.color = _color(0.16, 0.86, 0.31)
-        reference.points = pts(refs)
-        for m in (err, predicted, reference):
+        # Every viz_every-th stage only: at 0.3 m/s and dt 0.2 s neighbouring stages are 6 cm apart,
+        # so drawing all of them merges the spheres into a line. The last stage is always drawn.
+        every = max(1, int(self._param("viz_every")))
+        idx = list(range(0, len(X), every))
+        if idx[-1] != len(X) - 1:
+            idx.append(len(X) - 1)
+        pred_xy, ref_xy = X[idx, :2], refs[idx]
+        size = float(self._param("viz_point_size"))
+
+        def marker(ns, mtype, scale, color, points=()):
+            m = Marker(header=header, ns=ns, id=0, type=mtype, action=Marker.ADD)
+            m.scale.x = m.scale.y = m.scale.z = scale
+            m.color = color
+            m.points = list(points)
             m.pose.orientation.w = 1.0
-            markers.markers.append(m)
-        self.marker_pub.publish(markers)
+            return m
+
+        # One namespace per layer, so each can be switched off in RViz (MarkerArray -> Namespaces).
+        err = marker("error", Marker.LINE_LIST, 0.015, _color(0.85, 0.85, 0.85, 0.7))
+        for a, b in zip(pts(pred_xy), pts(ref_xy)):          # predicted position -> its reference point
+            err.points += [a, b]
+        predicted = marker("predicted", Marker.SPHERE_LIST, size, _color(1.0, 0.45, 0.0), pts(pred_xy))
+        reference = marker("reference", Marker.SPHERE_LIST, size, _color(0.16, 0.75, 0.3), pts(ref_xy))
+        vehicle = marker("vehicle", Marker.SPHERE, 2.5 * size, _color(0.9, 0.1, 0.1))
+        vehicle.pose.position = Point(x=float(X[0, 0]), y=float(X[0, 1]), z=float(z))
+
+        # Time reference: where the vehicle should be at stage k when it moves at v_ref from its
+        # current projection theta_0 (theta_{k+1} = theta_k + dt v_ref(theta_k), stopping ramp
+        # included). Predicted vs schedule shows the plan falling behind / running ahead in time;
+        # the "reference" layer (projection) only shows the sideways distance.
+        th = [float(X[0, 6])]
+        for _ in range(len(X) - 1):
+            th.append(min(th[-1] + self.dt * self.mpc.v_ref(th[-1]), self.mpc.path.length))
+        sched_xy = self.mpc.reference_points(np.asarray(th))[idx]
+        schedule = marker("schedule", Marker.SPHERE_LIST, 0.8 * size, _color(0.3, 0.6, 1.0), pts(sched_xy))
+        sched_err = marker("schedule_error", Marker.LINE_LIST, 0.015, _color(0.3, 0.6, 1.0, 0.6))
+        for a, b in zip(pts(pred_xy), pts(sched_xy)):        # predicted position -> where it should be
+            sched_err.points += [a, b]
+
+        # Track: the measured positions of the last viz_trail_s seconds (where the vehicle really went).
+        self._trail.append((float(X[0, 0]), float(X[0, 1])))
+        n_keep = max(2, int(float(self._param("viz_trail_s")) / self.dt))
+        while len(self._trail) > n_keep:
+            self._trail.popleft()
+        markers = [err, predicted, reference, vehicle, schedule, sched_err]
+        if len(self._trail) >= 2:                            # a LINE_STRIP needs two points
+            markers.append(marker("trail", Marker.LINE_STRIP, 0.025, _color(0.9, 0.1, 0.1, 0.8),
+                                  pts(self._trail)))
+        self.marker_pub.publish(MarkerArray(markers=markers))
 
     def _publish_debug(self, out, tau, state_age, stamp):
         st = out["stats"]

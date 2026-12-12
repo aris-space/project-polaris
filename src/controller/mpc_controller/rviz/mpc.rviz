@@ -6,6 +6,11 @@ Panels:
       Expanded: ~
       Splitter Ratio: 0.55
     Tree Height: 600
+  - Class: rviz_common/Views
+    Expanded:
+      - /Current View1
+    Name: Views
+    Splitter Ratio: 0.5
 Visualization Manager:
   Class: ""
   Displays:
@@ -21,7 +26,7 @@ Visualization Manager:
       Value: true
     - Class: rviz_default_plugins/TF
       Name: TF
-      Enabled: true
+      Enabled: false
       Frames:
         All Enabled: false
         base_link:
@@ -30,7 +35,7 @@ Visualization Manager:
       Show Axes: true
       Show Arrows: false
       Marker Scale: 0.6
-      Value: true
+      Value: false
     - Class: rviz_default_plugins/Path
       Name: Planned path (mpc/path, map)
       Enabled: true
@@ -40,15 +45,15 @@ Visualization Manager:
         Durability Policy: Transient Local
         History Policy: Keep Last
         Reliability Policy: Reliable
-      Color: 230; 230; 230
+      Color: 150; 150; 160
       Alpha: 1
       Line Style: Billboards
-      Line Width: 0.03
+      Line Width: 0.06
       Pose Style: None
       Value: true
     - Class: rviz_default_plugins/Path
       Name: MPC plan (line)
-      Enabled: true
+      Enabled: false
       Topic:
         Value: /mpc/planar/plan
         Depth: 1
@@ -60,9 +65,9 @@ Visualization Manager:
       Line Style: Billboards
       Line Width: 0.04
       Pose Style: None
-      Value: true
+      Value: false
     - Class: rviz_default_plugins/MarkerArray
-      Name: Predicted / reference points, error vectors
+      Name: Predicted (orange) / reference (green) points, error lines, vehicle (red)
       Enabled: true
       Topic:
         Value: /mpc/planar/markers
@@ -71,7 +76,13 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
       Namespaces:
-        mpc: true
+        error: true
+        predicted: true
+        reference: true
+        schedule: true
+        schedule_error: true
+        trail: true
+        vehicle: true
       Value: true
     - Class: rviz_default_plugins/Odometry
       Name: Vehicle (odometry/filtered/local)
@@ -110,15 +121,35 @@ Visualization Manager:
   Value: true
   Views:
     Current:
-      Class: rviz_default_plugins/TopDownOrtho
+      Class: rviz_default_plugins/Orbit
       Name: Current View
-      Angle: 0
-      Scale: 70
-      X: 4
-      Y: 2
+      Distance: 9
+      Enable Stereo Rendering:
+        Stereo Eye Separation: 0.06
+        Stereo Focal Distance: 1
+        Swap Stereo Eyes: false
+        Value: false
+      Focal Point:
+        X: 4
+        Y: 2
+        Z: 0
+      Focal Shape Fixed Size: true
+      Focal Shape Size: 0.05
+      Invert Z Axis: false
+      Near Clip Distance: 0.01
+      Pitch: 0.9
       Target Frame: <Fixed Frame>
-      Value: TopDownOrtho (rviz_default_plugins)
-    Saved: ~
+      Value: Orbit (rviz_default_plugins)
+      Yaw: 3.93
+    Saved:
+      - Class: rviz_default_plugins/TopDownOrtho
+        Name: Top down (2D)
+        Angle: 0
+        Scale: 70
+        X: 4
+        Y: 2
+        Target Frame: <Fixed Frame>
+        Value: TopDownOrtho (rviz_default_plugins)
 Window Geometry:
   Height: 900
   Width: 1500
