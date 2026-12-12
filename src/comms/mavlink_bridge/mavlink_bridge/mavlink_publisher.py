@@ -261,7 +261,7 @@ class MavlinkBridgeSender(Node):
             f"PID_TUNING request sent (msg_id={pid_tuning_msg_id}, interval=100ms)"
         )
 
-        # Request SERVO_OUTPUT_RAW messages at 30 Hz
+        # Request SERVO_OUTPUT_RAW messages at 50 Hz
         self.logger.info("Requesting SERVO_OUTPUT_RAW message stream from Pixhawk...")
         self.port.mav.command_long_send(
             self.port.target_system,
@@ -269,14 +269,14 @@ class MavlinkBridgeSender(Node):
             mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL,
             0,  # confirmation
             mavutil.mavlink.MAVLINK_MSG_ID_SERVO_OUTPUT_RAW,  # message ID = 36
-            33333,  # interval in microseconds (33ms = 30Hz)
+            20000,  # interval in microseconds (20ms = 50Hz)
             0,
             0,
             0,
             0,
             0,
         )
-        self.logger.info("SERVO_OUTPUT_RAW request sent (interval=100ms)")
+        self.logger.info("SERVO_OUTPUT_RAW request sent (interval=20ms)")
 
         self.msg_type_counter = {
             # "HEARTBEAT": 0,
