@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.0
+
+- Every waypoint has its own **depth** (m below the surface, 0–30 m, 0.1 m resolution)
+- **Standard depth** (per mission, default 1.5 m) in the tool palette and the sidebar settings:
+  every new waypoint takes it; changing it does not touch existing waypoints
+- Waypoint card: Depth row (−/+ 0.5 m or typed, comma decimals ok), "↺ standard" reset,
+  "Apply to all: depth / action"
+- Depth pill under each waypoint on the map (highlighted when it differs from the standard);
+  status bar and mission list show the depth / depth range
+- Depth survives drag, action changes (Pass no longer drops fields), undo, save, export/import;
+  older missions and files get the standard depth on load
+- Keyboard shortcuts keep working after the waypoint card is closed (focus returns to the panel)
+
 ## 1.6.0
 
 - Waypoint actions: **Pass** (no stopping, default), **Stop & wait** (hold time) and

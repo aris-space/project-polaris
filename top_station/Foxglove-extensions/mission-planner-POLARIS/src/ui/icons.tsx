@@ -183,3 +183,10 @@ export const IconSurface = (): ReactElement => (
     <path d="M12 20V9M8 13l4-4 4 4" />
   </Svg>
 );
+
+export const IconDepth = (): ReactElement => (
+  <Svg>
+    <path d="M3 5.5c1.5-1.2 3-1.2 4.5 0s3 1.2 4.5 0 3-1.2 4.5 0 3 1.2 4.5 0" />
+    <path d="M12 9v11M8 16l4 4 4-4" />
+  </Svg>
+);

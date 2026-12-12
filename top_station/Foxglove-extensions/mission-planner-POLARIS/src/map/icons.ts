@@ -58,7 +58,21 @@ const WAIT_SVG =
 
 export function waypointIcon(
   index: number,
-  { outside, action, holdS }: { outside: boolean; action?: "pass" | "wait" | "surface"; holdS?: number },
+  {
+    outside,
+    action,
+    holdS,
+    depthM,
+    customDepth,
+  }: {
+    outside: boolean;
+    action?: "pass" | "wait" | "surface";
+    holdS?: number;
+    /** Waypoint depth (m, positive down); shown as a pill under the marker. */
+    depthM?: number;
+    /** Depth differs from the mission's standard depth: pill is highlighted. */
+    customDepth?: boolean;
+  },
 ): L.DivIcon {
   const cls = ["mp-wp"];
   if (outside) {
@@ -73,9 +87,13 @@ export function waypointIcon(
     const h = holdS != undefined && holdS > 0 ? `${holdS}s` : "";
     badge = `<span class="mp-wp-badge mp-wp-badge--surface">${SURFACE_SVG}${h}</span>`;
   }
+  const depth =
+    depthM == undefined
+      ? ""
+      : `<span class="mp-wp-depth${customDepth === true ? " mp-wp-depth--custom" : ""}">${depthM.toFixed(1)} m</span>`;
   return L.divIcon({
-    className: "mp-icon",
-    html: `<div class="${cls.join(" ")}">${index}${badge}</div>`,
+    className: "mp-icon mp-wp-icon",
+    html: `<div class="${cls.join(" ")}">${index}${badge}${depth}</div>`,
     iconSize: [22, 22],
     iconAnchor: [11, 11],
   });

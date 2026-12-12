@@ -1,6 +1,6 @@
 import { ReactElement } from "react";
 
-import { MissionAnalysis, formatArea, formatDistance, formatLatLon } from "../geo";
+import { MissionAnalysis, formatArea, formatDepthRange, formatDistance, formatLatLon } from "../geo";
 import { Selection } from "../map/MapController";
 import { LatLon, Mission, Tool } from "../types";
 
@@ -42,7 +42,7 @@ function selectionHint(sel: NonNullable<Selection>, m: Mission): ReactElement {
   }
   return (
     <>
-      <b>{name}</b> selected · {sel.kind === "path" ? "choose its action in the card · " : ""}
+      <b>{name}</b> selected · {sel.kind === "path" ? "set depth & action in the card · " : ""}
       <kbd>Delete</kbd> remove · drag to move · <kbd>Esc</kbd> deselect
     </>
   );
@@ -165,6 +165,12 @@ export function StatusBar({ tool, mission, analysis, cursor, selection, watch }:
           <span className="mp-stat">
             <b>{mission.path.length}</b> wp · <b>{formatDistance(analysis.routeLengthM)}</b>
             {mission.closed ? " loop" : ""}
+            {mission.path.length > 0 && (
+              <>
+                {" "}
+                · depth <b>{formatDepthRange(mission.path)}</b>
+              </>
+            )}
             {analysis.waits > 0 && (
               <>
                 {" "}

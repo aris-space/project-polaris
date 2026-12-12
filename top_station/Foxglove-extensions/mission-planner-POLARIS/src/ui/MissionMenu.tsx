@@ -9,7 +9,7 @@ import {
   IconTrash,
   IconUpload,
 } from "./icons";
-import { analyzeMission, formatArea, formatDistance } from "../geo";
+import { analyzeMission, formatArea, formatDepthRange, formatDistance } from "../geo";
 import { Mission, SavedMission } from "../types";
 
 type Props = {
@@ -41,7 +41,12 @@ function summary(m: Mission): string {
   const a = analyzeMission(m);
   const wp =
     m.start && (m.path.length > 0 || m.type === "waypoints")
-      ? [`${m.path.length} wp`, formatDistance(a.routeLengthM), ...(m.closed ? ["loop"] : [])]
+      ? [
+          `${m.path.length} wp`,
+          formatDistance(a.routeLengthM),
+          ...(m.path.length > 0 ? [formatDepthRange(m.path)] : []),
+          ...(m.closed ? ["loop"] : []),
+        ]
       : [];
   const sv = m.surveyClosed
     ? [`survey ${formatArea(a.surveyAreaM2)}`]

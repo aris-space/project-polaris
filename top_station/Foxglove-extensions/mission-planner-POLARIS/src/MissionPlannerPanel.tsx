@@ -39,7 +39,10 @@ import {
   LatLon,
   Mission,
   MissionType,
+  Waypoint,
   WaypointAction,
+  clampDepth,
+  formatDepth,
   PolygonKind,
   SavedMission,
   Tool,
@@ -99,8 +102,16 @@ function newMissionId(): string {
 }
 
 /** Drop consecutive points closer than 5 cm (double-click artefacts). */
-function dedupe(points: LatLon[]): LatLon[] {
+function dedupe<T extends LatLon>(points: T[]): T[] {
   return points.filter((p, i) => i === 0 || distanceM(points[i - 1]!, p) > 0.05);
+}
+
+/** Same waypoint with a new action; "pass" drops the action fields but keeps position and depth. */
+function withAction(w: Waypoint, action: WaypointAction, holdS: number): Waypoint {
+  if (action === "pass") {
+    return { lat: w.lat, lon: w.lon, depthM: w.depthM };
+  }
+  return { ...w, action, holdS };
 }
 
 function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): ReactElement {
@@ -578,6 +589,20 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
     setTool(t);
   }, []);
 
+  /** Standard depth for NEW waypoints; existing waypoints keep their own depth (undoable). */
+  const setDefaultDepth = useCallback(
+    (raw: number) => {
+      const m = missionRef.current;
+      const defaultDepthM = clampDepth(raw, m.defaultDepthM);
+      if (defaultDepthM === m.defaultDepthM) {
+        return;
+      }
+      commit({ ...m, defaultDepthM });
+      showToast(`New waypoints: ${formatDepth(defaultDepthM)}`);
+    },
+    [commit, showToast],
+  );
+
   /** Switch the mission between waypoint path and survey area (both are kept). */
   const setMissionType = useCallback(
     (type: MissionType) => {
@@ -607,7 +632,8 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
       } else if (tool === "start") {
         setStart(p);
       } else if (tool === "path" && m.start) {
-        commit({ ...m, path: [...m.path, p] });
+        // New waypoints take the mission's standard depth; edit it per waypoint afterwards.
+        commit({ ...m, path: [...m.path, { lat: p.lat, lon: p.lon, depthM: m.defaultDepthM }] });
       } else if (tool === "survey" && !m.surveyClosed) {
         commit({ ...m, survey: [...m.survey, p] });
       }
@@ -628,7 +654,7 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
         commit({ ...m, survey });
       } else {
         const path = [...m.path];
-        path[index] = { ...path[index], lat: p.lat, lon: p.lon };
+        path[index] = { ...path[index]!, lat: p.lat, lon: p.lon };
         commit({ ...m, path });
       }
     },
@@ -864,6 +890,9 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
         case "mode":
           updateConfig({ mode: value === "watch" ? "watch" : "plan" });
           break;
+        case "defaultDepthM":
+          setDefaultDepth(Number(value));
+          break;
         case "showGnss":
           updateConfig({ showGnss: value === true });
           break;
@@ -871,7 +900,7 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
           break;
       }
     },
-    [commit, updateConfig],
+    [commit, setDefaultDepth, updateConfig],
   );
 
   useEffect(() => {
@@ -883,6 +912,22 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
 
   // ------------------------------------------------------------------ layout / keyboard
   const rootRef = useRef<HTMLDivElement>(null);
+
+  // Closing the waypoint card (Esc, ×, Delete, undo) removes the focused element and
+  // focus falls back to <body>, so the panel's keyboard shortcuts would stop working
+  // until the next click. Hand focus back to the panel in that case.
+  const prevSelKey = useRef(selKey);
+  useEffect(() => {
+    const hadSelection = prevSelKey.current !== "";
+    prevSelKey.current = selKey;
+    if (selKey !== "" || !hadSelection) {
+      return;
+    }
+    const active = document.activeElement;
+    if (active == undefined || active === document.body) {
+      rootRef.current?.focus({ preventScroll: true });
+    }
+  }, [selKey]);
   const [size, setSize] = useState({ w: 1000, h: 800 });
   useEffect(() => {
     const el = rootRef.current;
@@ -1011,6 +1056,8 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
         }}
         tool={tool}
         onMissionType={setMissionType}
+        defaultDepthM={mission.defaultDepthM}
+        onDefaultDepth={setDefaultDepth}
         mission={mission}
         gnssFix={gnssFix}
         gnssTopic={config.gnssTopic}
@@ -1085,25 +1132,38 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
           index={validSelection.index}
           waypoint={mission.path[validSelection.index]!}
           count={mission.path.length}
+          defaultDepthM={mission.defaultDepthM}
           onChange={(action: WaypointAction, holdS: number) => {
             const m = missionRef.current;
             const path = [...m.path];
             const i = validSelection.index;
-            path[i] = action === "pass" ? { lat: path[i]!.lat, lon: path[i]!.lon } : { ...path[i]!, action, holdS };
+            path[i] = withAction(path[i]!, action, holdS);
+            commit({ ...m, path });
+            setSelection({ kind: "path", index: i });
+          }}
+          onDepthChange={(depthM: number) => {
+            const m = missionRef.current;
+            const path = [...m.path];
+            const i = validSelection.index;
+            path[i] = { ...path[i]!, depthM: clampDepth(depthM, path[i]!.depthM) };
             commit({ ...m, path });
             setSelection({ kind: "path", index: i });
           }}
           onApplyAll={() => {
             const m = missionRef.current;
             const src = m.path[validSelection.index]!;
-            const path = m.path.map((w) =>
-              src.action == undefined || src.action === "pass"
-                ? { lat: w.lat, lon: w.lon }
-                : { ...w, action: src.action, holdS: src.holdS },
-            );
+            const path = m.path.map((w) => withAction(w, src.action ?? "pass", src.holdS ?? 0));
             commit({ ...m, path });
             setSelection({ kind: "path", index: validSelection.index });
-            showToast(`Applied to all ${path.length} waypoints`);
+            showToast(`Action applied to all ${path.length} waypoints`);
+          }}
+          onApplyDepthAll={() => {
+            const m = missionRef.current;
+            const depthM = m.path[validSelection.index]!.depthM;
+            const path = m.path.map((w) => ({ ...w, depthM }));
+            commit({ ...m, path });
+            setSelection({ kind: "path", index: validSelection.index });
+            showToast(`All ${path.length} waypoints at ${formatDepth(depthM)}`);
           }}
           onDelete={() => {
             deletePoint("path", validSelection.index);

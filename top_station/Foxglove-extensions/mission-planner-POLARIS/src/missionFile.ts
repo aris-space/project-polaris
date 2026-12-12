@@ -10,11 +10,12 @@
  *
  * `mission` = { type: "waypoints" | "survey", safeArea: [{lat, lon}], safeClosed,
  *               start: {lat, lon} | null,
- *               path: [{lat, lon, action?: "pass" | "wait" | "surface", holdS?: seconds}], closed,
+ *               path: [{lat, lon, depthM, action?: "pass" | "wait" | "surface", holdS?: seconds}],
+ *               closed, defaultDepthM (standard depth for new waypoints, m below surface),
  *               survey: [{lat, lon}], surveyClosed }
  * Coordinates are WGS84 degrees.
  */
-import { LatLon, MAX_HOLD_S, Mission, SavedMission, Waypoint } from "./types";
+import { LatLon, MAX_HOLD_S, Mission, SavedMission, Waypoint, clampDepth } from "./types";
 
 export const MISSION_FORMAT = "polaris-mission";
 export const LIBRARY_FORMAT = "polaris-mission-library";
@@ -34,9 +35,12 @@ export function isLatLon(v: unknown): v is LatLon {
 
 const cleanPoint = (p: LatLon): LatLon => ({ lat: p.lat, lon: p.lon });
 
-/** Waypoint with a valid action; "pass" is stored implicitly (no fields). */
-function cleanWaypoint(p: Waypoint): Waypoint {
-  const wp: Waypoint = { lat: p.lat, lon: p.lon };
+/**
+ * Waypoint with a valid depth and action; "pass" is stored implicitly (no fields).
+ * Waypoints from before per-waypoint depth get the mission's standard depth.
+ */
+function cleanWaypoint(p: Waypoint, defaultDepthM: number): Waypoint {
+  const wp: Waypoint = { lat: p.lat, lon: p.lon, depthM: clampDepth(p.depthM, defaultDepthM) };
   if (p.action === "wait" || p.action === "surface") {
     wp.action = p.action;
     const h = Number(p.holdS);
@@ -48,13 +52,17 @@ function cleanWaypoint(p: Waypoint): Waypoint {
 /** Coerce anything mission-shaped into a valid Mission (drops invalid points). */
 export function normalizeMission(raw: unknown): Mission {
   const sm = (raw ?? {}) as Partial<Mission>;
+  const defaultDepthM = clampDepth(sm.defaultDepthM);
   const mission: Mission = {
     type: sm.type === "survey" ? "survey" : "waypoints",
     safeArea: Array.isArray(sm.safeArea) ? sm.safeArea.filter(isLatLon).map(cleanPoint) : [],
     safeClosed: sm.safeClosed === true,
     start: isLatLon(sm.start) ? cleanPoint(sm.start) : null,
-    path: Array.isArray(sm.path) ? sm.path.filter(isLatLon).map(cleanWaypoint) : [],
+    path: Array.isArray(sm.path)
+      ? sm.path.filter(isLatLon).map((w) => cleanWaypoint(w, defaultDepthM))
+      : [],
     closed: sm.closed === true,
+    defaultDepthM,
     survey: Array.isArray(sm.survey) ? sm.survey.filter(isLatLon).map(cleanPoint) : [],
     surveyClosed: sm.surveyClosed === true,
   };

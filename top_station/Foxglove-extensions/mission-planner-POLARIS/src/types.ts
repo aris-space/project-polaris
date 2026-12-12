@@ -3,8 +3,32 @@ export type LatLon = { lat: number; lon: number };
 /** What the vehicle does when it reaches a waypoint. */
 export type WaypointAction = "pass" | "wait" | "surface";
 
-/** A path waypoint. `action` defaults to "pass"; `holdS` is used by wait / surface. */
-export type Waypoint = LatLon & { action?: WaypointAction; holdS?: number };
+/**
+ * A path waypoint. `depthM` is metres below the surface (positive down).
+ * `action` defaults to "pass"; `holdS` is used by wait / surface.
+ */
+export type Waypoint = LatLon & { depthM: number; action?: WaypointAction; holdS?: number };
+
+/** Standard depth for new waypoints when a mission doesn't set one. */
+export const DEFAULT_DEPTH_M = 1.5;
+/** Same limit as MAX_DEPTH in config_pkg/constants.py. */
+export const MAX_DEPTH_M = 30;
+/** Depth step of the −/+ buttons. */
+export const DEPTH_STEP_M = 0.5;
+
+/** Clamp to 0..MAX_DEPTH_M and round to 0.1 m; non-numbers become `fallback`. */
+export function clampDepth(n: unknown, fallback = DEFAULT_DEPTH_M): number {
+  const v = Number(n);
+  if (!Number.isFinite(v)) {
+    return fallback;
+  }
+  return Math.round(Math.min(MAX_DEPTH_M, Math.max(0, v)) * 10) / 10;
+}
+
+/** "1.5 m" */
+export function formatDepth(m: number): string {
+  return `${m.toFixed(1)} m`;
+}
 
 export const DEFAULT_HOLD_S = 10;
 export const MAX_HOLD_S = 3600;
@@ -24,6 +48,8 @@ export type Mission = {
   path: Waypoint[];
   /** Close the loop: last waypoint connects back to the start. */
   closed: boolean;
+  /** Standard depth (m) given to every new waypoint; existing waypoints keep their own. */
+  defaultDepthM: number;
   /** Survey-area polygon vertices (survey missions). */
   survey: LatLon[];
   /** True once the survey polygon is finished (>= 3 vertices). */
@@ -37,6 +63,7 @@ export const EMPTY_MISSION: Mission = {
   start: null,
   path: [],
   closed: false,
+  defaultDepthM: DEFAULT_DEPTH_M,
   survey: [],
   surveyClosed: false,
 };

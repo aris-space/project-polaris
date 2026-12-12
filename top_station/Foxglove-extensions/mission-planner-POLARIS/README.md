@@ -31,6 +31,17 @@ The chip at the top centre of the map shows the current mission's name. An amber
 
 Saved missions are stored in the **Foxglove layout** (panel state). They survive restarts and travel with the layout if you export or share it.
 
+## Waypoint depth
+
+Every waypoint has a depth in metres below the surface.
+
+- **Standard depth**: set it in the tool palette (Plan → Waypoints, under Close loop) or in the panel settings (Mission → Standard depth). Every **new** waypoint gets this depth. Changing it never changes waypoints you already placed.
+- **Per waypoint**: click a waypoint and edit **Depth** in its card (−/+ in 0.5 m steps, or type a value and press Enter). **↺ standard** sets it back to the standard depth. **Apply to all: depth** copies it to every waypoint.
+- The map shows each waypoint's depth under its marker. Depths that differ from the standard are highlighted. The status bar shows the depth range of the path, e.g. `depth 1.5–3.0 m`.
+- Range 0–30 m (the vehicle's `MAX_DEPTH`), 0.1 m resolution.
+
+In mission files, each path entry has `"depthM"`, and the mission has `"defaultDepthM"`. Older files without depths load with the standard depth.
+
 ## Waypoint actions
 
 Click a waypoint to open its card (bottom left) and choose what the vehicle does there:

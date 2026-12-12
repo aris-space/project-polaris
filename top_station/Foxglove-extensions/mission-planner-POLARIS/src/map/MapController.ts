@@ -478,7 +478,13 @@ export class MapController {
     m.path.forEach((p, i) => {
       this.#makeHandle(
         p,
-        waypointIcon(i + 1, { outside: a.waypointOutside[i] === true, action: p.action, holdS: p.holdS }),
+        waypointIcon(i + 1, {
+          outside: a.waypointOutside[i] === true,
+          action: p.action,
+          holdS: p.holdS,
+          depthM: p.depthM,
+          customDepth: p.depthM !== m.defaultDepthM,
+        }),
         "path",
         i,
       );
@@ -609,7 +615,7 @@ export class MapController {
       }
       case "path": {
         const path = [...m.path];
-        path[index] = { ...path[index], lat: p.lat, lon: p.lon };
+        path[index] = { ...path[index]!, lat: p.lat, lon: p.lon };
         return { ...m, path };
       }
       case "survey": {

@@ -162,6 +162,16 @@ export function buildSettingsNodes(config: Config, topics: readonly Topic[]): Se
           readonly: true,
           value: m.start ? formatLatLon(m.start) : "not set",
         },
+        defaultDepthM: {
+          label: "Standard depth (m)",
+          input: "number",
+          value: m.defaultDepthM,
+          min: 0,
+          max: 30,
+          step: 0.5,
+          precision: 1,
+          help: "Depth given to every new waypoint (metres below the surface). Existing waypoints keep their own depth.",
+        },
         type: {
           label: "Type",
           input: "string",

@@ -1,6 +1,8 @@
 import { ReactElement, useEffect, useRef, useState } from "react";
 
+import { DepthInput } from "./DepthInput";
 import {
+  IconDepth,
   IconEdit,
   IconEye,
   IconGnss,
@@ -31,6 +33,9 @@ type Props = {
   canRedo: boolean;
   onTool: (tool: Tool) => void;
   onMissionType: (type: MissionType) => void;
+  /** Mission standard depth for new waypoints. */
+  defaultDepthM: number;
+  onDefaultDepth: (depthM: number) => void;
   onGnssStart: () => void;
   onToggleLoop: () => void;
   onUndo: () => void;
@@ -233,6 +238,23 @@ export function Toolbar(props: Props): ReactElement {
           <span className="mp-btn-label">{mission.closed ? "Loop closed" : "Close loop"}</span>
           <span className="mp-kbd">L</span>
         </button>
+        )}
+        {mission.type === "waypoints" && (
+          <div
+            className="mp-stddepth"
+            title="Standard depth: every NEW waypoint gets this depth. Existing waypoints keep theirs — change them in the waypoint card."
+          >
+            <div className="mp-stddepth-label">
+              <IconDepth />
+              {!compact && <span>Standard depth</span>}
+            </div>
+            <DepthInput
+              label="Standard depth for new waypoints"
+              value={props.defaultDepthM}
+              onChange={props.onDefaultDepth}
+              compact={compact}
+            />
+          </div>
         )}
       </div>
 

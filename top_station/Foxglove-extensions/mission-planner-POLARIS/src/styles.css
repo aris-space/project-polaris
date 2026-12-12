@@ -1137,6 +1137,128 @@
   cursor: default;
 }
 
+/* ---------- Waypoint depth ---------- */
+
+/* Depth pill under each waypoint marker */
+.mp-wp-depth {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(11, 18, 32, 0.78);
+  color: #cfeff6;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.mp-wp-depth--custom {
+  background: #0e7490;
+  color: #fff;
+  box-shadow: 0 0 0 1.5px #fff;
+}
+.mp-map.mp-handle-dragging .mp-wp-depth {
+  opacity: 0;
+}
+
+/* Shared "− [1.5] m +" editor */
+.mp-depth-input {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.mp-depth-field {
+  flex: none;
+  width: 58px;
+  height: 32px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.mp-depth-input--compact .mp-step {
+  width: 26px;
+  height: 26px;
+  font-size: 14px;
+}
+.mp-depth-input--compact .mp-depth-field {
+  width: 42px;
+  height: 26px;
+  padding: 0 4px;
+  font-size: 11px;
+}
+
+/* Standard depth block in the tool palette */
+.mp-stddepth {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 4px;
+  padding: 7px 8px 6px;
+  border-top: 1px solid var(--mp-border);
+}
+.mp-stddepth-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mp-fg-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.mp-stddepth-label svg {
+  width: 15px;
+  height: 15px;
+}
+.mp-stddepth .mp-step {
+  width: 28px;
+  height: 28px;
+}
+.mp-stddepth .mp-depth-field {
+  height: 28px;
+}
+.mp-compact .mp-stddepth {
+  padding: 6px 2px 4px;
+  align-items: center;
+}
+.mp-compact .mp-stddepth .mp-depth-input {
+  flex-direction: column;
+}
+.mp-compact .mp-stddepth .mp-hold-unit {
+  display: none;
+}
+
+/* Waypoint card depth row */
+.mp-depth-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.mp-depth-reset {
+  font-size: 10.5px;
+}
+.mp-depth-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.mp-depth-note {
+  color: var(--mp-fg-muted);
+  font-size: 11px;
+}
+.mp-apply-all {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.mp-apply-all-label {
+  color: var(--mp-fg-muted);
+}
+
 /* ---------- Toast ---------- */
 
 .mp-toast {

@@ -1,14 +1,19 @@
 import { ReactElement, useEffect, useState } from "react";
 
+import { DepthInput } from "./DepthInput";
 import { IconPass, IconSurface, IconTrash, IconWait } from "./icons";
-import { DEFAULT_HOLD_S, MAX_HOLD_S, Waypoint, WaypointAction } from "../types";
+import { DEFAULT_HOLD_S, MAX_HOLD_S, Waypoint, WaypointAction, formatDepth } from "../types";
 
 type Props = {
   index: number;
   waypoint: Waypoint;
   count: number;
+  /** Mission standard depth (for the "↺ standard" reset). */
+  defaultDepthM: number;
   onChange: (action: WaypointAction, holdS: number) => void;
+  onDepthChange: (depthM: number) => void;
   onApplyAll: () => void;
+  onApplyDepthAll: () => void;
   onDelete: () => void;
   onClose: () => void;
 };
@@ -21,7 +26,7 @@ const ACTIONS: Array<{ id: WaypointAction; label: string; sub: string; icon: Rea
 
 const clampHold = (n: number) => Math.min(MAX_HOLD_S, Math.max(0, Math.round(n)));
 
-/** Card for the selected waypoint: choose its action and hold time. */
+/** Card for the selected waypoint: depth, action and hold time. */
 export function WaypointInspector(props: Props): ReactElement {
   const { waypoint, index } = props;
   const action = waypoint.action ?? "pass";
@@ -61,6 +66,32 @@ export function WaypointInspector(props: Props): ReactElement {
         <button className="mp-inspector-x" onClick={props.onClose} title="Deselect (Esc)">
           ×
         </button>
+      </div>
+
+      <div className="mp-depth-head">
+        <label className="mp-field-label" htmlFor="mp-wp-depth">
+          Depth
+        </label>
+        {waypoint.depthM !== props.defaultDepthM && (
+          <button
+            className="mp-link mp-depth-reset"
+            onClick={() => {
+              props.onDepthChange(props.defaultDepthM);
+            }}
+            title="Set this waypoint back to the mission's standard depth"
+          >
+            ↺ standard ({formatDepth(props.defaultDepthM)})
+          </button>
+        )}
+      </div>
+      <div className="mp-depth-row">
+        <DepthInput
+          id="mp-wp-depth"
+          label="Waypoint depth"
+          value={waypoint.depthM}
+          onChange={props.onDepthChange}
+        />
+        <span className="mp-depth-note">below surface</span>
       </div>
 
       <div className="mp-field-label">Action</div>
@@ -120,9 +151,25 @@ export function WaypointInspector(props: Props): ReactElement {
       )}
 
       <div className="mp-inspector-foot">
-        <button className="mp-link" onClick={props.onApplyAll} disabled={props.count < 2}>
-          Apply to all waypoints
-        </button>
+        <span className="mp-apply-all">
+          <span className="mp-apply-all-label">Apply to all:</span>
+          <button
+            className="mp-link"
+            onClick={props.onApplyDepthAll}
+            disabled={props.count < 2}
+            title={`Set every waypoint to ${formatDepth(waypoint.depthM)}`}
+          >
+            depth
+          </button>
+          <button
+            className="mp-link"
+            onClick={props.onApplyAll}
+            disabled={props.count < 2}
+            title="Give every waypoint this action and hold time"
+          >
+            action
+          </button>
+        </span>
         <button className="mp-link mp-link--confirm" onClick={props.onDelete}>
           <IconTrash />
           Delete

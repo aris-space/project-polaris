@@ -160,6 +160,17 @@ export function analyzeMission(m: Mission): MissionAnalysis {
   };
 }
 
+/** "1.5 m" or "1.5–3.0 m" for the waypoints' depths; "" when there are none. */
+export function formatDepthRange(path: Array<{ depthM: number }>): string {
+  if (path.length === 0) {
+    return "";
+  }
+  const ds = path.map((w) => w.depthM);
+  const lo = Math.min(...ds);
+  const hi = Math.max(...ds);
+  return lo === hi ? `${lo.toFixed(1)} m` : `${lo.toFixed(1)}–${hi.toFixed(1)} m`;
+}
+
 export function formatDistance(m: number): string {
   if (m < 1000) {
     return `${m.toFixed(m < 10 ? 1 : 0)} m`;
