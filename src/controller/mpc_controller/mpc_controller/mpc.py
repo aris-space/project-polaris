@@ -14,12 +14,16 @@ Formulation (Liniger, Domahidi & Morari 2015, with a speed reference and a headi
   Errors at stage k, with p_ref, t (unit tangent) and n (unit normal, left) evaluated at theta_k:
     e_c   = n^T (p - p_ref)              contouring: sideways distance, + = left of the path
     e_l   = t^T (p - p_ref)              lag: offset along the path, + = vehicle ahead of theta
-    e_psi = sin(psi - phi)               heading (phi = path angle), wrap-free: t_x sin psi - t_y cos psi
+    r_psi = [cos psi - t_x, sin psi - t_y]   heading residual: heading unit vector minus path tangent.
+                                         |r_psi|^2 = 2 (1 - cos(psi - phi)): one minimum (psi = phi), its
+                                         maximum when facing backwards, no angle wrapping, a sum of squares
+                                         (Gauss-Newton / least-squares cost). |r_psi| ~ |psi - phi| for small
+                                         errors, so tol_heading is roughly the heading error in rad.
     v_par = t^T p_dot                    speed along the path (p_dot = R(psi) [u, v], over ground)
     v_n   = n^T p_dot                    speed across the path
 
   Cost, every term with its own weight (a weight of 0 switches the term off, no rebuild needed):
-      sum_k  q_c e_c^2 + q_l e_l^2 + q_psi e_psi^2                         (stages 1..N, x terminal_factor at N)
+      sum_k  q_c e_c^2 + q_l e_l^2 + q_psi |r_psi|^2                       (stages 1..N, x terminal_factor at N)
            + q_v (v_par - v_ref(theta))^2 + q_n v_n^2                        speed along / across the path
            + q_theta (v_theta - v_ref(theta))^2 - gamma v_theta              progress speed / Liniger's reward
            + ||tau / tau_max||^2                                                 effort
@@ -153,13 +157,13 @@ class MPCC:
             return p_ref, t, n, ip["v_ref"](theta)
 
         def errors(xk):
-            """e_c, e_l, e_psi, v_par, v_n, v_ref at one state."""
+            """e_c, e_l, heading residual r_psi (2-vector), v_par, v_n, v_ref at one state."""
             p_ref, t, n, v_ref = ref(xk[6])
             d = xk[0:2] - p_ref
             psi, u, v = xk[2], xk[3], xk[4]
             p_dot = ca.vertcat(u * ca.cos(psi) - v * ca.sin(psi), u * ca.sin(psi) + v * ca.cos(psi))
-            return (ca.dot(n, d), ca.dot(t, d), t[0] * ca.sin(psi) - t[1] * ca.cos(psi),
-                    ca.dot(t, p_dot), ca.dot(n, p_dot), v_ref)
+            r_psi = ca.vertcat(ca.cos(psi) - t[0], ca.sin(psi) - t[1])
+            return ca.dot(n, d), ca.dot(t, d), r_psi, ca.dot(t, p_dot), ca.dot(n, p_dot), v_ref
 
         # Constraints.
         opti.subject_to(X[0:6, 0] == P["x0"])
@@ -179,9 +183,9 @@ class MPCC:
         # Cost.
         J = 0
         for k in range(1, N + 1):
-            e_c, e_l, e_psi, v_par, v_n, v_ref = errors(X[:, k])
+            e_c, e_l, r_psi, v_par, v_n, v_ref = errors(X[:, k])
             w = P["terminal"] if k == N else 1.0
-            J += w * (P["q_c"] * e_c**2 + P["q_l"] * e_l**2 + P["q_psi"] * e_psi**2)
+            J += w * (P["q_c"] * e_c**2 + P["q_l"] * e_l**2 + P["q_psi"] * ca.sumsqr(r_psi))
             J += P["q_v"] * (v_par - v_ref) ** 2 + P["q_n"] * v_n**2
         for k in range(N):
             v_theta = U[3, k]

@@ -20,7 +20,7 @@ limits:
 weights:
   tol_contouring: 0.3       # m, sideways distance from the path
   tol_lag: 0.05             # m, keep theta at the projection (small tol = large q_l, Liniger)
-  tol_heading: 0.17         # sin of the heading error, ~10 deg
+  tol_heading: 0.17         # |[cos psi, sin psi] - t| ~ heading error in rad: 0.17 ~ 10 deg
   tol_speed: 0.1            # m/s, speed along the path vs v_ref: this drives the vehicle forward
   tol_normal_speed: null    # m/s, speed across the path (damping of e_c); off for now
   tol_progress_speed: null  # m/s, v_theta vs v_ref; off for now
