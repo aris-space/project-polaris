@@ -145,13 +145,22 @@ class MissionManager(Node):
         # mission can be loaded or uploaded without a restart.
         initial = str(self.get_parameter('mission_file').value)
         ok, msg = self._load_path(initial, check_running=False)
-        (self.get_logger().info if ok else self.get_logger().error)(f'Initial mission: {msg}')
+        self._log(ok, f'Initial mission: {msg}')
 
         self.add_on_set_parameters_callback(self._on_set_params)
         self.get_logger().info(
             f"mission_manager ready: missions in {self._missions_dir} and {self._upload_dir}; "
             "services ~/load, ~/upload; publishes /mission/active (+ map, legacy topics)"
         )
+
+    def _log(self, ok: bool, msg: str) -> None:
+        # Two separate call sites on purpose: rclpy caches the severity per call site and raises
+        # "Logger severity cannot be changed between calls" if one line logs at info and later
+        # at error (that crashed the node on the first rejected mission).
+        if ok:
+            self.get_logger().info(msg)
+        else:
+            self.get_logger().error(msg)
 
     # ------------------------------------------------------------------ switching
 
@@ -202,7 +211,7 @@ class MissionManager(Node):
                 )
             # sync_param=False: this parameter set is already in progress (it stores p.value).
             ok, msg = self._load_path(str(p.value), sync_param=False)
-            (self.get_logger().info if ok else self.get_logger().error)(f'mission_file: {msg}')
+            self._log(ok, f'mission_file: {msg}')
             if not ok:
                 return SetParametersResult(successful=False, reason=msg)
         return SetParametersResult(successful=True)
@@ -213,7 +222,7 @@ class MissionManager(Node):
         self, req: LoadMission.Request, res: LoadMission.Response
     ) -> LoadMission.Response:
         ok, msg = self._load_path(req.path)
-        (self.get_logger().info if ok else self.get_logger().warn)(f'load: {msg}')
+        self._log(ok, f'load: {msg}')
         res.success, res.message, res.mission_id = ok, msg, self._mission_id if ok else ''
         return res
 
@@ -239,9 +248,7 @@ class MissionManager(Node):
                 self._activate(mission)
                 res.success, res.mission_id, res.path = True, self._mission_id, str(path)
                 res.message = f'uploaded and loaded {name} ({len(mission.waypoints)} waypoints)'
-        (self.get_logger().info if res.success else self.get_logger().warn)(
-            f'upload: {res.message}'
-        )
+        self._log(res.success, f'upload: {res.message}')
         return res
 
     # ------------------------------------------------------------------ inputs
