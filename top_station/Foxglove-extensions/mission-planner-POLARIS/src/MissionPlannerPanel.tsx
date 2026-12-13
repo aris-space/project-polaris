@@ -20,6 +20,7 @@ import "./styles.css";
 import { analyzeMission, distanceM } from "./geo";
 import { HandleKind, MapCallbacks, MapController, Selection } from "./map/MapController";
 import { extractFix } from "./messages";
+import { csvProblems, missionToCsv, vehicleMissionName } from "./missionCsv";
 import {
   ImportedMission,
   libraryToFile,
@@ -47,7 +48,7 @@ import {
   SavedMission,
   Tool,
 } from "./types";
-import { MissionMenu, UNTITLED } from "./ui/MissionMenu";
+import { MissionMenu, UNTITLED , VehicleMission } from "./ui/MissionMenu";
 import { SitesMenu } from "./ui/SitesMenu";
 import { StatusBar } from "./ui/StatusBar";
 import { ClearTarget, Toolbar, gnssUsable } from "./ui/Toolbar";
@@ -55,6 +56,31 @@ import { WaypointInspector } from "./ui/WaypointInspector";
 import { IconFit, IconFollow, IconVehicle } from "./ui/icons";
 
 const UNDO_LIMIT = 50;
+
+/** mission_manager's active mission (custom_msgs/Mission, latched) and its upload service. */
+const VEHICLE_MISSION_TOPIC = "/mission/active";
+const UPLOAD_SERVICE = "/mission_manager/upload";
+const SERVICE_TIMEOUT_MS = 8000;
+
+function parseVehicleMission(msg: unknown): VehicleMission | undefined {
+  if (msg == undefined || typeof msg !== "object") {
+    return undefined;
+  }
+  const m = msg as { name?: unknown; id?: unknown; transformed?: unknown; waypoints?: unknown };
+  if (typeof m.name !== "string") {
+    return undefined;
+  }
+  return {
+    name: m.name,
+    id: typeof m.id === "string" ? m.id : "",
+    waypoints: Array.isArray(m.waypoints) ? m.waypoints.length : 0,
+    transformed: m.transformed === true,
+    receivedAt: Date.now(),
+  };
+}
+
+/** CSV without its timestamp comment, to compare missions independent of when they were made. */
+const csvContent = (name: string, m: Mission) => missionToCsv(name, m, new Date(0));
 /** Safety cap for "All points" trail history. */
 const TRAIL_CAP = 200_000;
 
@@ -252,6 +278,12 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
         if (ev.topic === gnss) {
           latestGnss = extractFix(ev.message, at) ?? latestGnss;
         }
+        if (ev.topic === VEHICLE_MISSION_TOPIC) {
+          const vm = parseVehicleMission(ev.message);
+          if (vm) {
+            setVehicleMission(vm);
+          }
+        }
       }
       if (trackChanged) {
         setTrackVersion((v) => v + 1);
@@ -273,7 +305,11 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
   }, [renderDone]);
 
   useEffect(() => {
-    const subs = [...new Set([config.vehicleTopic, config.gnssTopic].filter((t) => t.length > 0))];
+    const subs = [
+      ...new Set(
+        [config.vehicleTopic, config.gnssTopic, VEHICLE_MISSION_TOPIC].filter((t) => t.length > 0),
+      ),
+    ];
     context.subscribe(subs.map((topic) => ({ topic })));
   }, [context, config.vehicleTopic, config.gnssTopic]);
 
@@ -557,6 +593,70 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
     },
     [commit, showToast, updateConfig],
   );
+
+  // ------------------------------------------------------------------ vehicle (mission_manager)
+  const [vehicleMission, setVehicleMission] = useState<VehicleMission | undefined>();
+  const [sending, setSending] = useState(false);
+  /** Name + content of the last successful upload from this panel. */
+  const [lastSent, setLastSent] = useState<{ name: string; content: string } | undefined>();
+
+  const missionLabel = config.missionName.trim() || UNTITLED;
+  const problems = csvProblems(mission);
+  const vehicleMatches =
+    vehicleMission != undefined &&
+    lastSent != undefined &&
+    vehicleMission.name === vehicleMissionName(lastSent.name) &&
+    lastSent.content === csvContent(lastSent.name, mission) &&
+    lastSent.name === missionLabel;
+
+  const sendToVehicle = useCallback(() => {
+    if (!context.callService) {
+      return;
+    }
+    const name = configRef.current.missionName.trim() || UNTITLED;
+    const m = missionRef.current;
+    const csv = missionToCsv(name, m);
+    setSending(true);
+    const timeout = new Promise<never>((_, reject) => {
+      setTimeout(() => {
+        reject(new Error("no answer from the vehicle (connected? mission_manager running?)"));
+      }, SERVICE_TIMEOUT_MS);
+    });
+    Promise.race([context.callService(UPLOAD_SERVICE, { name, csv }), timeout])
+      .then((res) => {
+        const r = (res ?? {}) as { success?: boolean; message?: string };
+        if (r.success === true) {
+          setLastSent({ name, content: csvContent(name, m) });
+          showToast(`Vehicle: ${r.message ?? "mission loaded"}`);
+        } else {
+          showToast(`Vehicle refused: ${r.message ?? "unknown error"}`, "error");
+        }
+      })
+      .catch((err: unknown) => {
+        showToast(`Send failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      })
+      .finally(() => {
+        setSending(false);
+      });
+  }, [context, showToast]);
+
+  const exportCsv = useCallback(() => {
+    const name = configRef.current.missionName.trim() || UNTITLED;
+    const text = missionToCsv(name, missionRef.current);
+    saveTextFile(`${vehicleMissionName(name)}.csv`, text, {
+      description: "Mission CSV (vehicle)",
+      mime: "text/csv",
+      ext: ".csv",
+    })
+      .then((res) => {
+        if (res === "saved") {
+          showToast(`Exported ${vehicleMissionName(name)}.csv`);
+        }
+      })
+      .catch((err: unknown) => {
+        showToast(`Export failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      });
+  }, [showToast]);
 
   const clear = useCallback(
     (target: ClearTarget) => {
@@ -1098,6 +1198,22 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
         onImportFiles={(files) => {
           void importFiles(files);
         }}
+        vehicle={vehicleMission}
+        vehicleMatches={vehicleMatches}
+        csvProblems={problems}
+        sendUnavailable={
+          context.callService
+            ? undefined
+            : "This connection can't call services — connect to the vehicle through foxglove_bridge."
+        }
+        sendWarning={
+          analysis.outsideSegments > 0 || analysis.startOutside
+            ? "The path leaves the safe area."
+            : undefined
+        }
+        sending={sending}
+        onSendToVehicle={sendToVehicle}
+        onExportCsv={exportCsv}
       />
 
       <div className="mp-group mp-viewbtns">

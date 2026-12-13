@@ -190,13 +190,21 @@ type SaveFilePicker = (opts: {
  * (Foxglove desktop / Chromium), otherwise falls back to a download.
  * Must be called directly from a user gesture (click).
  */
-export async function saveTextFile(filename: string, text: string): Promise<"saved" | "cancelled"> {
+export async function saveTextFile(
+  filename: string,
+  text: string,
+  kind: { description: string; mime: string; ext: string } = {
+    description: "POLARIS mission (JSON)",
+    mime: "application/json",
+    ext: ".json",
+  },
+): Promise<"saved" | "cancelled"> {
   const picker = (window as unknown as { showSaveFilePicker?: SaveFilePicker }).showSaveFilePicker;
   if (picker) {
     try {
       const handle = await picker({
         suggestedName: filename,
-        types: [{ description: "POLARIS mission (JSON)", accept: { "application/json": [".json"] } }],
+        types: [{ description: kind.description, accept: { [kind.mime]: [kind.ext] } }],
       });
       const w = await handle.createWritable();
       await w.write(text);
@@ -209,7 +217,7 @@ export async function saveTextFile(filename: string, text: string): Promise<"sav
       // Picker not permitted in this context: fall back to a download.
     }
   }
-  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  const url = URL.createObjectURL(new Blob([text], { type: kind.mime }));
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;

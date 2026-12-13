@@ -8,6 +8,7 @@ import {
   IconSave,
   IconTrash,
   IconUpload,
+  IconVehicleSend,
 } from "./icons";
 import { analyzeMission, formatArea, formatDepthRange, formatDistance } from "../geo";
 import { Mission, SavedMission } from "../types";
@@ -29,9 +30,44 @@ type Props = {
   onExportOne: (id: string) => void;
   onExportAll: () => void;
   onImportFiles: (files: File[]) => void;
+  /** Mission loaded on the vehicle (/mission/active), if any was received. */
+  vehicle: VehicleMission | undefined;
+  /** The vehicle has exactly this mission (sent from here, unchanged since). */
+  vehicleMatches: boolean;
+  /** Reasons the mission can't be sent / exported as CSV (empty = OK). */
+  csvProblems: string[];
+  /** Why sending is impossible right now (no service support), else undefined. */
+  sendUnavailable: string | undefined;
+  /** Shown before sending (e.g. path leaves the safe area): sending then needs a 2nd click. */
+  sendWarning: string | undefined;
+  sending: boolean;
+  onSendToVehicle: () => void;
+  onExportCsv: () => void;
+};
+
+export type VehicleMission = {
+  name: string;
+  id: string;
+  waypoints: number;
+  transformed: boolean;
+  /** Wall-clock ms when the panel received it. */
+  receivedAt: number;
 };
 
 export const UNTITLED = "Untitled mission";
+
+function vehicleLine(v: VehicleMission | undefined, opts: { matches: boolean }): string {
+  if (!v) {
+    return "No mission received from the vehicle (connected? mission_manager running?)";
+  }
+  const t = new Date(v.receivedAt);
+  const hhmm = `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+  return (
+    `On vehicle: ${v.name} · ${v.waypoints} wp · since ${hhmm}` +
+    (v.transformed ? "" : " · waiting for GNSS datum") +
+    (opts.matches ? " · ✓ this mission" : "")
+  );
+}
 
 function summary(m: Mission): string {
   const parts: string[] = [];
@@ -127,6 +163,11 @@ export function MissionMenu(props: Props): ReactElement {
         <IconFolder />
         <span className="mp-mission-name">{displayName}</span>
         {dirty && !readOnly && <span className="mp-unsaved" title="Unsaved changes" />}
+        {props.vehicleMatches && (
+          <span className="mp-on-vehicle" title="This mission is loaded on the vehicle">
+            ✓ vehicle
+          </span>
+        )}
         <IconChevron />
       </button>
 
@@ -188,6 +229,46 @@ export function MissionMenu(props: Props): ReactElement {
               </div>
             </div>
           )}
+
+          <div className="mp-vehicle-section">
+            <div className="mp-menu-title">Vehicle</div>
+            <div className="mp-vehicle-state">{vehicleLine(props.vehicle, { matches: props.vehicleMatches })}</div>
+            {props.csvProblems.length > 0 && (
+              <div className="mp-vehicle-problem">{props.csvProblems.join(" ")}</div>
+            )}
+            {confirm === "send" && props.sendWarning != undefined && (
+              <div className="mp-vehicle-problem">{props.sendWarning} Click again to send anyway.</div>
+            )}
+            <div className="mp-file-row mp-file-row--vehicle">
+              {!readOnly && (
+                <button
+                  className={`mp-file-btn mp-file-btn--primary${
+                    confirm === "send" ? " mp-file-btn--confirm" : ""
+                  }`}
+                  disabled={
+                    props.sending || props.csvProblems.length > 0 || props.sendUnavailable != undefined
+                  }
+                  onClick={armed("send", { confirm: props.sendWarning != undefined }, props.onSendToVehicle)}
+                  title={
+                    props.sendUnavailable ??
+                    "Upload this mission to the vehicle (mission_manager) and make it the loaded mission — no restart needed"
+                  }
+                >
+                  <IconVehicleSend />
+                  {props.sending ? "Sending…" : confirm === "send" ? "Send anyway" : "Send to vehicle"}
+                </button>
+              )}
+              <button
+                className="mp-file-btn"
+                disabled={props.csvProblems.length > 0}
+                onClick={props.onExportCsv}
+                title="Save the vehicle CSV (lat, lon, depth, action, hold_s, delta_z_m) to a file"
+              >
+                <IconDownload />
+                Export CSV
+              </button>
+            </div>
+          </div>
 
           <div className="mp-menu-title">Saved missions ({missions.length})</div>
           <div className="mp-mission-list">

@@ -65,6 +65,34 @@ Edge lengths are shown on the survey area (and live on the segment you're drawin
 
 Switching type never hides or deletes anything: the path and the survey area both stay on the map, stay editable and are both checked against the safe area. The switch only chooses which drawing tool the palette offers (Path or Survey area) and what the mission's primary type is. It can be undone.
 
+## Send to vehicle
+
+The mission menu's **Vehicle** section connects the planner to the vehicle's `mission_manager`
+(`autonomy_bringup_pkg`) through foxglove_bridge:
+
+- **Send to vehicle** (Plan mode) uploads the mission as a CSV. The vehicle validates it, saves it
+  as `~/.ros/polaris_missions/<name>.csv` and makes it the loaded mission. No nodes are restarted.
+  - Sending is refused while a mission is running on the vehicle.
+  - A path that leaves the safe area needs a second click.
+- **Run it** with start-up UI step 12 "Run mission (all waypoints)", or `go_to_waypoint` for a
+  single waypoint.
+- **Export CSV** saves the same file, e.g. to keep it in git next to the missions in
+  `autonomy_bringup_pkg/missions/`.
+- The line "On vehicle: …" shows what the vehicle has loaded. The chip shows **✓ vehicle** when
+  that is exactly the current mission.
+
+CSV written per waypoint: `lat,lon,depth,action,hold_s,delta_z_m`:
+
+| Action | Row | On the vehicle |
+|---|---|---|
+| Pass | `…,1.5,pass,,` | short plain pause |
+| Stop & wait | `…,2.0,wait,30,` | holds position and depth for 30 s |
+| Surface | `…,1.5,surface,20,1.5` | rises until it touches the surface or ice (at most the travel depth), holds 20 s, descends |
+
+The start point is not a row: the vehicle is launched there. With a closed loop, the start is the
+last row (standard depth, pass). The safe area and the survey area are not sent; nothing on the
+vehicle uses them yet.
+
 ## Plan / Watch mode
 
 The switch at the top left toggles between:

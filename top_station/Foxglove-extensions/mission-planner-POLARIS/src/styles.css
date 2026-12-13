@@ -1319,6 +1319,59 @@
   font-size: 11px;
 }
 
+/* ---------- Vehicle (mission_manager) ---------- */
+
+.mp-on-vehicle {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(52, 211, 153, 0.16);
+  color: var(--mp-ok);
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.mp-vehicle-section {
+  margin-bottom: 4px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--mp-border);
+}
+.mp-vehicle-state {
+  padding: 0 8px 4px;
+  color: var(--mp-fg);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.mp-vehicle-problem {
+  margin: 0 8px 4px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(255, 107, 107, 0.12);
+  color: var(--mp-warn);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.mp-file-row--vehicle {
+  margin-top: 2px;
+  border-top: none;
+}
+.mp-file-btn--primary {
+  border-color: transparent;
+  background: var(--mp-active);
+  color: #fff;
+}
+.mp-file-btn--primary svg {
+  color: #fff;
+}
+.mp-file-btn--primary:hover:not(:disabled) {
+  background: var(--mp-active);
+  filter: brightness(1.1);
+}
+.mp-file-btn--confirm,
+.mp-file-btn--confirm:hover:not(:disabled) {
+  background: var(--mp-warn);
+}
+
 /* ---------- Toast ---------- */
 
 .mp-toast {

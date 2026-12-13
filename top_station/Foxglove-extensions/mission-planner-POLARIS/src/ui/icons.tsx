@@ -197,3 +197,10 @@ export const IconPin = (): ReactElement => (
     <path d="M9.5 10.5l1.8 1.8 3.4-3.6" />
   </Svg>
 );
+
+export const IconVehicleSend = (): ReactElement => (
+  <Svg>
+    <path d="M4 17h12l3-3H7z" />
+    <path d="M12 3v8M8.5 7.5 12 11l3.5-3.5" />
+  </Svg>
+);

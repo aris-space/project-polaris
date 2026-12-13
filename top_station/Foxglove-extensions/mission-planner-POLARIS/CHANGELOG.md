@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.9.0
+
+- **Send to vehicle**: uploads the mission as a CSV to `mission_manager`
+  (`/mission_manager/upload`). The vehicle validates it, saves it and makes it the loaded
+  mission with no node restarts. The answer appears as a toast; a refusal (e.g. a mission is
+  running) is shown verbatim; the request times out after 8 s.
+- **Export CSV**: the same CSV as a file (`lat,lon,depth,action,hold_s,delta_z_m`).
+- Mission menu **Vehicle** section: shows the mission loaded on the vehicle (`/mission/active`),
+  and the chip shows "✓ vehicle" when that is exactly this mission.
+- Warns before sending a path that leaves the safe area. Survey missions can't be sent yet.
+
 ## 1.8.0
 
 - **Go to test site**: pin button on the right (under fit / vehicle / follow) with Goldbach (Lake Zurich,
