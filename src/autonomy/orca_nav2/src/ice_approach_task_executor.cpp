@@ -2,8 +2,10 @@
 //
 // The mission comes from autonomy_bringup_pkg/mission_manager on /mission/active
 // (custom_msgs/Mission, latched). At each waypoint the Nav2 goal pose is matched to the
-// mission waypoint with the nearest map XY position (within match_tolerance_m) -- NOT by the
-// follower's list index, which is 0 for every single-pose goal (go_to_waypoint --index N).
+// mission waypoints by map XY position (within match_tolerance_m) -- NOT by the follower's list
+// index alone, which is 0 for every single-pose goal (go_to_waypoint --index N). If several
+// waypoints are that close (e.g. a loop ending at its start), the one whose list index equals
+// the follower index wins, so a full mission run always gets its own waypoint.
 // Then, by the waypoint's action:
 //   PASS    -> plain pause (plain_waypoint_pause_ms), as Nav2's WaitAtWaypoint did.
 //   WAIT    -> hold hold_s without publishing cmd_vel: the mavlink bridge's cmd_vel watchdog
@@ -24,6 +26,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -354,12 +357,23 @@ private:
     }
     size_t best = 0;
     double best_d = INFINITY;
+    bool index_match = false;
     for (size_t i = 0; i < mission_wps_.size(); ++i) {
       const double d = std::hypot(
         mission_wps_[i].x - goal.pose.position.x, mission_wps_[i].y - goal.pose.position.y);
-      if (d < best_d) {
+      if (d > match_tolerance_m_) {
+        if (!index_match && d < best_d) {
+          best_d = d;   // only for the "nothing close" message
+          best = i;
+        }
+        continue;
+      }
+      const bool same_index = follower_index >= 0 && static_cast<size_t>(follower_index) == i;
+      // Within tolerance: the follower's own index wins; otherwise the nearest one.
+      if (same_index || (!index_match && (best_d > match_tolerance_m_ || d < best_d))) {
         best_d = d;
         best = i;
+        index_match = index_match || same_index;
       }
     }
     if (best_d > match_tolerance_m_) {
