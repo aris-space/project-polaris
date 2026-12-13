@@ -68,6 +68,10 @@ try:
 except ImportError:  # pragma: no cover
     GnssHeading = None
 try:
+    from custom_msgs.msg import Mission
+except ImportError:  # pragma: no cover
+    Mission = None
+try:
     from xsens_mti_ros2_driver.msg import XsStatusWord
 except ImportError:  # pragma: no cover
     XsStatusWord = None
@@ -314,6 +318,10 @@ class StartupManager(Node):
         sub(String, "/sbl/mount", self._keep("sbl_mount", lambda m: json.loads(m.data)), LATCHED)
         sub(String, "/sensors/water/state", self._keep("water", lambda m: json.loads(m.data)), LATCHED)
         sub(String, "/mission_status", self._keep("mission_status", lambda m: m.data), 10)
+        if Mission is not None:
+            # mission_manager's active mission (latched): shows what "Load mission" / an upload loaded.
+            sub(Mission, "/mission/active", self._keep("mission_active", lambda m: (
+                m.name, len(m.waypoints), bool(m.transformed))), LATCHED)
 
     def _on_diagnostics(self, msg: DiagnosticArray):
         for st in msg.status:
@@ -433,9 +441,9 @@ class StartupManager(Node):
             params = {name: str(tmpl).format(**values) for name, tmpl in action["params"].items()}
             self._set_params(key, action["node"], params)
         elif kind == "topic":
-            if action.get("also_stop"):
-                threading.Thread(target=self._stop, args=(step["id"], action["also_stop"]),
-                                 daemon=True).start()
+            also = action.get("also_stop") or []
+            for target in ([also] if isinstance(also, str) else also):
+                threading.Thread(target=self._stop, args=(step["id"], target), daemon=True).start()
             n_sub = self._topic_publisher(action).get_subscription_count()
             self._publish_topic(action)
             self.ran.add(key)
@@ -915,6 +923,13 @@ def check_mission(m):
         rows.append(row("ok", "Pixhawk", f"{hb.mode} · {'ARMED' if hb.armed else 'disarmed'}"))
     else:
         rows.append(row("fail", "Pixhawk", "no heartbeat"))
+    active = m.v.get("mission_active")
+    if active is None:
+        rows.append(row("fail", "loaded mission", "none (mission_manager running?)"))
+    else:
+        name, n, transformed = active
+        rows.append(row("ok" if transformed else "warn", "loaded mission",
+                        f"{name} · {n} waypoints" + ("" if transformed else " · waiting for GNSS datum")))
     status = m.v.get("mission_status")
     rows.append(row("ok" if status else "idle", "mission", status or "-"))
     return rows

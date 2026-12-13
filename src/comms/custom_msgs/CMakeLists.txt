@@ -14,6 +14,7 @@ find_package(ament_cmake REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(builtin_interfaces REQUIRED)
+find_package(geometry_msgs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/Distance.msg"
   "msg/Profile.msg"
@@ -21,7 +22,11 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/SblReceiverConfig.msg"
   "msg/CalibrationEvent.msg"
   "msg/GnssHeading.msg"
-  DEPENDENCIES std_msgs builtin_interfaces
+  "msg/MissionWaypoint.msg"
+  "msg/Mission.msg"
+  "srv/LoadMission.srv"
+  "srv/UploadMission.srv"
+  DEPENDENCIES std_msgs builtin_interfaces geometry_msgs
 )
 
 if(BUILD_TESTING)

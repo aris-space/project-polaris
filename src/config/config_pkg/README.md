@@ -154,6 +154,17 @@ onto Foxglove).
   `recordings/startup_logs/<date>/`, and publishes `/startup/state` (JSON, latched, 1 Hz) with a readiness light per
   check. Button presses arrive on `/startup/command` (JSON).
 - A step whose prerequisites are not ready shows "waiting for …"; its buttons still run after a confirmation.
+- **Missions without restarts.** Step 1 picks the start-up mission (`mission_file`).
+  Step 12 has these buttons:
+  - **Load mission** sets the `mission_file` parameter of `/mission_manager`, which
+    switches live.
+  - **Run mission (all waypoints)** runs `wgs84_mission_starter`.
+  - **Go to waypoint N** runs `go_to_waypoint`.
+  - **Stop → MANUAL** stops both runs.
+
+  The step shows the loaded mission's name and waypoint count. Missions sent from the
+  Foxglove Mission Planner (**Send to vehicle**) become the loaded mission the same way.
+  See `autonomy_bringup_pkg/README.md` → Missions.
 - `start_system.launch.py start_foxglove:=false` is what the panel starts, because the bridge already runs from the base.
   Started by hand without the base, the default `start_foxglove:=true` keeps today's behaviour.
 

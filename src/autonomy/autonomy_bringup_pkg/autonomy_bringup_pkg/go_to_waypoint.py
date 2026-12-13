@@ -96,7 +96,7 @@ def main() -> None:
     parser.add_argument('--odom-topic', default='/odometry/filtered/global',
                         help='Map-frame odometry used for the current depth (default: global EKF).')
     parser.add_argument('--origin', type=parse_origin, default=None,
-                        help='lat,lon,alt_m manual override (default: consume latched /mission_waypoints_enu)')
+                        help='lat,lon,alt_m manual override (default: the active mission on /mission/active)')
     parser.add_argument('--file', type=str, default=None, help='Override CSV (requires --origin).')
     args, ros_args = parser.parse_known_args()
 
@@ -164,7 +164,7 @@ def main() -> None:
             else:
                 poses = wait_for_mission_waypoints(executor, node)
                 if poses is None:
-                    print('No latched waypoints from mission_waypoint_loader; exiting.', file=sys.stderr)
+                    print('No runnable mission from mission_manager; exiting.', file=sys.stderr)
                     sys.exit(1)
             n = len(poses)
             if args.index > n:

@@ -1,5 +1,16 @@
-// Nav2 WaypointTaskExecutor plugin: rise to the ice ceiling, hold firm
-// contact, descend, per-waypoint (gated by the mission CSV's up_down flag).
+// Nav2 WaypointTaskExecutor plugin: per-waypoint actions of the active mission.
+//
+// The mission comes from autonomy_bringup_pkg/mission_manager on /mission/active
+// (custom_msgs/Mission, latched). At each waypoint the Nav2 goal pose is matched to the
+// mission waypoint with the nearest map XY position (within match_tolerance_m) -- NOT by the
+// follower's list index, which is 0 for every single-pose goal (go_to_waypoint --index N).
+// Then, by the waypoint's action:
+//   PASS    -> plain pause (plain_waypoint_pause_ms), as Nav2's WaitAtWaypoint did.
+//   WAIT    -> hold hold_s without publishing cmd_vel: the mavlink bridge's cmd_vel watchdog
+//              then station-holds XY (DVL) + depth (pressure).
+//   SURFACE -> rise to the ice ceiling / water surface, hold contact for hold_s, descend back
+//              to the arrival depth (rise capped at rise_cap_m).
+// No mission, or no waypoint near the goal (e.g. the datum moved mid-run) -> plain pause.
 //
 // processAtWaypoint() runs synchronously on nav2_waypoint_follower's own
 // dedicated callback_group_executor_ thread (same mechanism that already
@@ -9,6 +20,7 @@
 // node's main spin() loop on a different thread the whole time we block
 // here -- no extra executor/thread needed.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -18,6 +30,7 @@
 #include <thread>
 #include <vector>
 
+#include "custom_msgs/msg/mission.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "geometry_msgs/msg/twist.hpp"
 #include "nav2_core/waypoint_task_executor.hpp"
@@ -26,7 +39,6 @@
 #include "rclcpp/rclcpp.hpp"
 #include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/float32.hpp"
-#include "std_msgs/msg/float32_multi_array.hpp"
 #include "std_msgs/msg/string.hpp"
 
 namespace orca_nav2
@@ -61,7 +73,9 @@ public:
     PARAMETER(node, plugin_name, ultrasonic_topic, std::string("/top/ultrasonic/distance"))
     PARAMETER(node, plugin_name, odom_topic, std::string("/odometry/filtered/local"))
     PARAMETER(node, plugin_name, mode_topic, std::string("/mode_control/current_mode"))
-    PARAMETER(node, plugin_name, meta_topic, std::string("/mission_waypoints_meta"))
+    PARAMETER(node, plugin_name, mission_topic, std::string("/mission/active"))
+    // Max XY distance [m] between the Nav2 goal and a mission waypoint to count as that waypoint.
+    PARAMETER(node, plugin_name, match_tolerance_m, 0.3)
     PARAMETER(node, plugin_name, cmd_vel_topic, std::string("/pixhawk/cmd_vel"))
 
     touching_sub_ = node->create_subscription<std_msgs::msg::Bool>(
@@ -85,13 +99,13 @@ public:
         current_mode_ = msg->data;
       });
 
-    // TRANSIENT_LOCAL to match mission_waypoint_loader's latched publisher --
-    // a QoS mismatch here would silently drop the metadata.
-    rclcpp::QoS meta_qos(1);
-    meta_qos.transient_local().reliable();
-    meta_sub_ = node->create_subscription<std_msgs::msg::Float32MultiArray>(
-      meta_topic_, meta_qos,
-      std::bind(&IceApproachTaskExecutor::onMeta, this, std::placeholders::_1));
+    // TRANSIENT_LOCAL to match mission_manager's latched publisher -- a QoS mismatch here
+    // would silently drop the mission.
+    rclcpp::QoS mission_qos(1);
+    mission_qos.transient_local().reliable();
+    mission_sub_ = node->create_subscription<custom_msgs::msg::Mission>(
+      mission_topic_, mission_qos,
+      std::bind(&IceApproachTaskExecutor::onMission, this, std::placeholders::_1));
 
     cmd_vel_pub_ = node->create_publisher<geometry_msgs::msg::Twist>(
       cmd_vel_topic_, rclcpp::QoS(1).reliable());
@@ -102,26 +116,24 @@ public:
   bool processAtWaypoint(
     const geometry_msgs::msg::PoseStamped & curr_pose, const int & curr_waypoint_index) override
   {
-    if (!meta_received_ || curr_waypoint_index < 0 ||
-      static_cast<size_t>(curr_waypoint_index) >= up_down_.size())
-    {
-      RCLCPP_WARN(
-        logger_, "No waypoint metadata for index %d; treating as plain waypoint.",
-        curr_waypoint_index);
+    WaypointAction wp;
+    if (!matchWaypoint(curr_pose, curr_waypoint_index, wp)) {
       sleepPlainPause();
       return true;
     }
-    if (!up_down_[curr_waypoint_index]) {
+    if (wp.action == custom_msgs::msg::MissionWaypoint::ACTION_WAIT) {
+      return holdPosition(wp.hold_s, curr_waypoint_index);
+    }
+    if (wp.action != custom_msgs::msg::MissionWaypoint::ACTION_SURFACE) {
       sleepPlainPause();
       return true;
     }
 
-    const double delta_z_cap = delta_z_m_[curr_waypoint_index];
-    const double hold_s = hold_s_[curr_waypoint_index];
+    const double delta_z_cap = wp.rise_cap_m;
+    const double hold_s = wp.hold_s;
     // Depth to come back to after the approach: where the vehicle is on arrival, in the same
     // frame as current_z_ (odom). curr_pose is the waypoint goal in the global frame (map),
     // which can be offset from odom in z and is not reached exactly with a loose z tolerance.
-    (void)curr_pose;
     const double pre_approach_z = current_z_.load();
 
     RCLCPP_INFO(
@@ -278,14 +290,15 @@ private:
   std::string ultrasonic_topic_;
   std::string odom_topic_;
   std::string mode_topic_;
-  std::string meta_topic_;
+  std::string mission_topic_;
+  double match_tolerance_m_{};
   std::string cmd_vel_topic_;
 
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr touching_sub_;
   rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr ultrasonic_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr mode_sub_;
-  rclcpp::Subscription<std_msgs::msg::Float32MultiArray>::SharedPtr meta_sub_;
+  rclcpp::Subscription<custom_msgs::msg::Mission>::SharedPtr mission_sub_;
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_pub_;
 
   std::atomic<bool> touching_{false};
@@ -294,32 +307,92 @@ private:
   mutable std::mutex mode_mutex_;
   std::string current_mode_{"UNKNOWN"};
 
-  // Per-waypoint metadata cache, index-aligned with /mission_waypoints_enu.
-  bool meta_received_{false};
-  std::vector<bool> up_down_;
-  std::vector<float> delta_z_m_;
-  std::vector<float> hold_s_;
-
-  void onMeta(std_msgs::msg::Float32MultiArray::ConstSharedPtr msg)
+  // Active mission (from /mission/active), written by the node's spin thread and read by
+  // processAtWaypoint on the follower's thread.
+  struct WaypointAction
   {
-    constexpr size_t stride = 3;
-    if (msg->data.size() % stride != 0) {
-      RCLCPP_ERROR(
-        logger_, "Malformed %s: size %zu is not a multiple of %zu",
-        meta_topic_.c_str(), msg->data.size(), stride);
-      return;
+    double x{}, y{};
+    uint8_t action{custom_msgs::msg::MissionWaypoint::ACTION_PASS};
+    double hold_s{};
+    double rise_cap_m{};
+  };
+  std::mutex mission_mutex_;
+  std::vector<WaypointAction> mission_wps_;
+  std::string mission_name_;
+  std::string mission_id_;
+  bool mission_transformed_{false};
+
+  void onMission(custom_msgs::msg::Mission::ConstSharedPtr msg)
+  {
+    std::vector<WaypointAction> wps;
+    wps.reserve(msg->waypoints.size());
+    for (const auto & w : msg->waypoints) {
+      wps.push_back({w.position.x, w.position.y, w.action, w.hold_s, w.rise_cap_m});
     }
-    const size_t n = msg->data.size() / stride;
-    up_down_.assign(n, false);
-    delta_z_m_.assign(n, 0.0f);
-    hold_s_.assign(n, 0.0f);
-    for (size_t i = 0; i < n; ++i) {
-      up_down_[i] = msg->data[i * stride + 0] > 0.5f;
-      delta_z_m_[i] = msg->data[i * stride + 1];
-      hold_s_[i] = msg->data[i * stride + 2];
+    {
+      std::lock_guard<std::mutex> lk(mission_mutex_);
+      mission_wps_ = std::move(wps);
+      mission_name_ = msg->name;
+      mission_id_ = msg->id;
+      mission_transformed_ = msg->transformed;
     }
-    meta_received_ = true;
-    RCLCPP_INFO(logger_, "Received waypoint metadata for %zu waypoints", n);
+    RCLCPP_INFO(
+      logger_, "Mission %s (id %s): %zu waypoints%s", msg->name.c_str(), msg->id.c_str(),
+      msg->waypoints.size(), msg->transformed ? "" : " (not transformed yet)");
+  }
+
+  // Mission waypoint with the nearest map XY to the goal, if within match_tolerance_m.
+  bool matchWaypoint(
+    const geometry_msgs::msg::PoseStamped & goal, int follower_index, WaypointAction & out)
+  {
+    std::lock_guard<std::mutex> lk(mission_mutex_);
+    if (mission_wps_.empty() || !mission_transformed_) {
+      RCLCPP_WARN(
+        logger_, "Goal %d: no transformed mission on %s; plain pause.", follower_index,
+        mission_topic_.c_str());
+      return false;
+    }
+    size_t best = 0;
+    double best_d = INFINITY;
+    for (size_t i = 0; i < mission_wps_.size(); ++i) {
+      const double d = std::hypot(
+        mission_wps_[i].x - goal.pose.position.x, mission_wps_[i].y - goal.pose.position.y);
+      if (d < best_d) {
+        best_d = d;
+        best = i;
+      }
+    }
+    if (best_d > match_tolerance_m_) {
+      RCLCPP_WARN(
+        logger_,
+        "Goal %d (%.2f, %.2f) is %.2f m from the nearest waypoint of mission %s (> %.2f m); "
+        "plain pause. Datum moved or the goal is not from this mission?",
+        follower_index, goal.pose.position.x, goal.pose.position.y, best_d,
+        mission_name_.c_str(), match_tolerance_m_);
+      return false;
+    }
+    out = mission_wps_[best];
+    static const char * names[] = {"pass", "wait", "surface"};
+    RCLCPP_INFO(
+      logger_, "Goal %d = waypoint %zu of mission %s (%.2f m): %s", follower_index, best + 1,
+      mission_name_.c_str(), best_d, out.action < 3 ? names[out.action] : "?");
+    return true;
+  }
+
+  // WAIT: no cmd_vel for hold_s -> the mavlink bridge watchdog holds position and depth.
+  bool holdPosition(double hold_s, int follower_index)
+  {
+    const double total_s = std::max(hold_s, plain_waypoint_pause_ms_ / 1000.0);
+    RCLCPP_INFO(logger_, "Goal %d: holding position for %.1f s", follower_index, total_s);
+    const rclcpp::Time start = clock_->now();
+    while (rclcpp::ok() && (clock_->now() - start).seconds() < total_s) {
+      if (!isGuided()) {
+        RCLCPP_ERROR(logger_, "GUIDED lost during WAIT at goal %d.", follower_index);
+        return false;
+      }
+      sleepTick();
+    }
+    return true;
   }
 
   bool isGuided() const

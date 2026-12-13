@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-Send Nav2 waypoints from the mission CSV transformed at autonomy bringup.
+Run the active mission: send all its waypoints to Nav2 (FollowWaypoints).
 
-By default, subscribes to the latched ``/mission_waypoints_enu`` topic
-published by ``mission_waypoint_loader`` once an RTK-quality fix locks at
-bringup. The same RTK gate as ``gnss_datum_watchdog`` is used, so the
-waypoint origin matches the EKF datum and the Pixhawk's GPS_GLOBAL_ORIGIN.
+By default, reads the latched ``/mission/active`` (custom_msgs/Mission) published
+by ``mission_manager``, which transforms the mission at the GNSS datum (the same
+RTK gate as ``gnss_datum_watchdog``), so the waypoint origin matches the EKF datum
+and the Pixhawk's GPS_GLOBAL_ORIGIN. Load or upload a different mission first
+(start-up UI step 12, /mission_manager/load or /upload); no restart needed.
 
 This means the operator can hit "go" any time after autonomy bringup —
 surface, underwater, hours later — because the transform happens once on
@@ -23,20 +24,15 @@ import time
 
 import rclpy
 from action_msgs.msg import GoalStatus
-from geometry_msgs.msg import PoseArray, PoseStamped
 from nav2_msgs.action import FollowWaypoints
 from rclpy.action import ActionClient
 from rclpy.executors import MultiThreadedExecutor
-from rclpy.qos import (
-    QoSDurabilityPolicy,
-    QoSProfile,
-    QoSReliabilityPolicy,
-)
 from rclpy.signals import SignalHandlerOptions
 from mavros_msgs.msg import State as PixhawkHeartbeat
 from std_msgs.msg import Bool, String
 
 from autonomy_bringup_pkg.load_wgs84_points_to_waypoints import process_coordinates
+from autonomy_bringup_pkg.mission_client import wait_for_mission_poses
 from autonomy_bringup_pkg.nav2_ready_wait import wait_for_waypoint_follower_active
 from autonomy_bringup_pkg.pixhawk_ready_wait import (
     PixhawkState,
@@ -120,67 +116,14 @@ def _print_waypoint_summary(poses, csv_path: str) -> None:
     print(f'  Total path length: {total_dist:.1f}m')
 
 
-_MISSION_WAYPOINTS_TOPIC = '/mission_waypoints_enu'
+def wait_for_mission_waypoints(executor, node, *, timeout_sec: float = 120.0) -> list | None:
+    """Goal poses of the active mission (/mission/active from mission_manager), or None.
 
-
-def wait_for_mission_waypoints(
-    executor, node, *, timeout_sec: float = 120.0
-) -> list | None:
-    """Subscribe to the latched /mission_waypoints_enu and return the PoseStamped[] inside.
-
-    mission_waypoint_loader (started by autonomy.launch.py) waits for an
-    RTK-quality fix on the surface, transforms the mission CSV once, and
-    latches the result on /mission_waypoints_enu (PoseArray, TRANSIENT_LOCAL).
-    We just consume that — the vehicle can be on the surface, underwater, or
-    anywhere in between by the time the operator runs this starter.
-
-    The PoseArray frame_id (= 'map') is propagated to each PoseStamped so
-    Nav2 plans in the same frame the loader anchored at the RTK datum.
+    mission_manager transforms the mission at the GNSS datum and latches it, so the vehicle can be
+    on the surface, underwater, or anywhere in between when the operator runs this starter.
     """
-    state = {'poses': None}
-
-    def _cb(msg: PoseArray) -> None:
-        if state['poses'] is not None:
-            return
-        frame = msg.header.frame_id or 'map'
-        poses = []
-        for p in msg.poses:
-            ps = PoseStamped()
-            ps.header.stamp = msg.header.stamp
-            ps.header.frame_id = frame
-            ps.pose = p
-            poses.append(ps)
-        state['poses'] = poses
-
-    latched_qos = QoSProfile(
-        depth=1,
-        durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
-        reliability=QoSReliabilityPolicy.RELIABLE,
-    )
-    sub = node.create_subscription(
-        PoseArray, _MISSION_WAYPOINTS_TOPIC, _cb, latched_qos
-    )
-
-    deadline = time.time() + timeout_sec
-    print(
-        f'Waiting for latched mission waypoints on {_MISSION_WAYPOINTS_TOPIC} '
-        f'(published by mission_waypoint_loader once RTK locks; up to {timeout_sec:.0f}s)...'
-    )
-    while rclpy.ok() and time.time() < deadline:
-        if state['poses'] is not None:
-            break
-        executor.spin_once(timeout_sec=0.1)
-    node.destroy_subscription(sub)
-
-    if state['poses'] is None:
-        print(
-            f'Timed out after {timeout_sec:.0f}s waiting for {_MISSION_WAYPOINTS_TOPIC}. '
-            f'Check that mission_waypoint_loader has logged an RTK lock '
-            f'(ros2 topic echo --once {_MISSION_WAYPOINTS_TOPIC}).'
-        )
-        return None
-    print(f'Received {len(state["poses"])} latched waypoints from {_MISSION_WAYPOINTS_TOPIC}.')
-    return state['poses']
+    poses, _ = wait_for_mission_poses(executor, node, timeout_sec=timeout_sec)
+    return poses
 
 
 def parse_origin(s: str) -> tuple:
@@ -346,7 +289,7 @@ def main() -> None:
         '--origin',
         type=parse_origin,
         default=None,
-        help='lat,lon,alt_m manual override (default: consume latched /mission_waypoints_enu)',
+        help='lat,lon,alt_m manual override (default: the active mission on /mission/active)',
     )
     parser.add_argument(
         '--file',
@@ -364,8 +307,7 @@ def main() -> None:
     if (args.origin is None) != (args.file is None):
         print(
             'Manual override requires BOTH --origin and --file (or neither, to '
-            'consume the latched /mission_waypoints_enu published by '
-            'mission_waypoint_loader at autonomy bringup).',
+            'run the active mission from mission_manager, /mission/active).',
             file=sys.stderr,
         )
         sys.exit(1)
@@ -402,10 +344,10 @@ def main() -> None:
         )
 
         # Two paths:
-        #   1. Default — consume the latched PoseArray published by
-        #      mission_waypoint_loader, which transformed the CSV at autonomy
-        #      bringup using the same RTK gate as gnss_datum_watchdog. Works
-        #      whether the vehicle is on the surface or already underwater.
+        #   1. Default — the active mission latched on /mission/active by
+        #      mission_manager, transformed at the GNSS datum (same RTK gate as
+        #      gnss_datum_watchdog). Works whether the vehicle is on the surface
+        #      or already underwater.
         #   2. Manual override (--origin AND --file together) — transform the
         #      CSV locally with the operator-provided origin. For dry runs and
         #      replays; bypasses the RTK gate.
@@ -420,14 +362,11 @@ def main() -> None:
                 print(f'Error loading mission: {e}', file=sys.stderr)
                 sys.exit(1)
         else:
-            poses = wait_for_mission_waypoints(executor, node)
+            poses, mission = wait_for_mission_poses(executor, node)
             if poses is None:
-                print(
-                    'No latched waypoints received from mission_waypoint_loader; exiting.',
-                    file=sys.stderr,
-                )
+                print('No runnable mission from mission_manager; exiting.', file=sys.stderr)
                 sys.exit(1)
-            csv_path = '<from mission_waypoint_loader>'
+            csv_path = f'{mission.name} (mission_manager, id {mission.id})'
 
         goal = FollowWaypoints.Goal()
         goal.poses = poses

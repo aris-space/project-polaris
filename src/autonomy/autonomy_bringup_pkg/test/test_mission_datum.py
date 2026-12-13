@@ -1,9 +1,10 @@
-"""Datum-change logic of mission_waypoint_loader (pure functions, no ROS needed)."""
+"""Datum-change logic of the mission manager (mission_model, pure functions, no ROS needed)."""
+
 import math
 
 import pytest
 
-from autonomy_bringup_pkg.mission_waypoint_loader import datum_changed, datum_shift_m
+from autonomy_bringup_pkg.mission_model import datum_changed, datum_shift_m
 
 # The two datums of the 2026-12-09 pool test (15:52 bags vs 16:35 bags).
 OLD = (47.40494718, 8.63167619, 482.0)
@@ -21,7 +22,7 @@ def test_same_datum_is_ignored():
 
 def test_pool_relock_is_detected_with_the_right_size():
     h, v = datum_shift_m(*OLD, *NEW)
-    assert h == pytest.approx(1.87, abs=0.03)   # 1.49 m N, 1.12 m W
+    assert h == pytest.approx(1.87, abs=0.03)  # 1.49 m N, 1.12 m W
     assert v == 0.0
     assert datum_changed(OLD, NEW)
 

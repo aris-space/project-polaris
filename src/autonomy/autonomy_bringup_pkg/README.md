@@ -10,14 +10,17 @@
 ## On the vehicle
 
 ```bash
-# Nav2 stack (not activated yet), as part of the whole system:
-ros2 launch config_pkg start_system.launch.py autonomy:=true
+# Nav2 stack (not activated yet) + mission_manager, as part of the whole system:
+ros2 launch config_pkg start_system.launch.py autonomy:=true mission_file:=sbl_line_goldbach.csv
 
 # Activate / deactivate Nav2
 ros2 run autonomy_bringup_pkg nav2_activate
 ros2 run autonomy_bringup_pkg nav2_deactivate
 
-# Whole mission from the loaded waypoint file
+# Switch the active mission (no restart; refused while a mission runs)
+ros2 param set /mission_manager mission_file ice_measurement_goldbach_short.csv
+
+# Whole active mission
 ros2 run autonomy_bringup_pkg wgs84_mission_starter
 
 # One waypoint, then hold on station (armed + GUIDED)
@@ -30,6 +33,65 @@ ros2 run autonomy_bringup_pkg capture_waypoint --out <file>.json
 Both mission tools report when Nav2 gave up on a waypoint ("NOT reached"): the
 waypoint follower runs with `stop_on_failure: False`, so the action itself still ends
 as "succeeded" in that case.
+
+## Missions (`mission_manager`)
+
+`mission_manager` is the single owner of the **active mission**. It replaces the old
+`mission_waypoint_loader` and `mission_waypoints_publisher`.
+
+- **Loading.** It reads a mission file, from `missions/` in this package or from the
+  upload folder (`~/.ros/polaris_missions`). As soon as the GNSS datum locks
+  (`/gnss_datum`), it transforms the waypoints into the map frame, and does so again
+  whenever the datum moves.
+- **Publishing.** It publishes everything latched:
+  - `/mission/active` (`custom_msgs/Mission`): the typed waypoints with action, hold
+    time, depth and map position, plus a mission id.
+  - `/mission_waypoints` (GeoJSON): for the Foxglove map.
+  - `/mission_waypoints_enu` and `/mission_waypoints_meta`: legacy, index-aligned.
+    To be removed once nothing reads them.
+- **Switching without a restart.** A new mission is validated first; on any error the
+  current one stays active. Switching is refused while a FollowWaypoints goal runs.
+  Three ways to switch:
+
+  | How | Command |
+  |---|---|
+  | Parameter | `ros2 param set /mission_manager mission_file <file>`, or start-up UI step 12 "Load mission" |
+  | Service | `ros2 service call /mission_manager/load custom_msgs/srv/LoadMission "{path: pool_mission.csv}"` |
+  | Upload | `/mission_manager/upload` (`custom_msgs/srv/UploadMission`, used by the Foxglove Mission Planner's **Send to vehicle**). The CSV text is validated, saved as `~/.ros/polaris_missions/<name>.csv` and loaded. |
+
+- **Who reads it.** `wgs84_mission_starter`, `go_to_waypoint` and the Nav2 waypoint
+  task executor `orca_nav2/IceApproachTaskExecutor` all read `/mission/active`. The
+  executor finds each waypoint by matching the Nav2 goal's map position (within
+  `match_tolerance_m`), not by list index, so `go_to_waypoint --index N` gets
+  waypoint N's action.
+
+### Mission CSV
+
+Header row, then one row per waypoint. Rows whose `lat` starts with `#` are comments.
+Parsing is in `autonomy_bringup_pkg/mission_model.py`, with unit tests in
+`test/test_mission_model.py`.
+
+| Column | Meaning |
+|---|---|
+| `lat`, `lon` | WGS84 degrees (required) |
+| `depth` | metres below the surface, positive down. z = -depth, independent of the datum altitude. Preferred. |
+| `alt` | WGS-84 ellipsoidal height (HAE, not MSL). Used for z only where `depth` is empty. |
+| `action` | `pass` (default), `wait` (hold position + depth for `hold_s`), `surface` (rise until the top sensor touches the surface / ice, at most `delta_z_m`, hold contact for `hold_s`, descend back) |
+| `hold_s` | seconds; required for `wait` |
+| `delta_z_m` | `surface`: maximum rise before aborting. Default: the row's depth. |
+| `up_down` | legacy, used only without `action`: 1 = surface. With `hold_s` set and `up_down` 0 or empty, the row is a wait. |
+
+Example, as written by the Mission Planner:
+
+```csv
+lat,lon,depth,action,hold_s,delta_z_m
+# Mission: Goldbach test · standard depth 1.5 m
+47.3288941,8.5727030,1.5,pass,,
+47.3288889,8.5726639,2.0,wait,30,
+47.3288838,8.5726249,1.5,surface,20,1.5
+```
+
+A capture_waypoint `.json` also loads, as a one-waypoint mission.
 
 ## Start simulation (for rosbag see below) — simulation setup only
 ```bash

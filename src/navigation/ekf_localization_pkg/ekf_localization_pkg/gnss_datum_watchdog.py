@@ -73,7 +73,7 @@ class GnssDatumWatchdog(Node):
     way shifts the whole mission by up to that accuracy.
 
     At lock it publishes, latched (TRANSIENT_LOCAL):
-      /gnss_datum    the locked fix = map-frame origin (mission_waypoint_loader)
+      /gnss_datum    the locked fix = map-frame origin (mission_manager)
       /odom_origin   lat/lon/alt of odom-frame (0, 0, 0) = datum minus the local
                      EKF position at lock (ros2_receiver -> Pixhawk
                      GPS_GLOBAL_ORIGIN, since ArduSub is fed odom-frame poses).
@@ -293,7 +293,7 @@ class GnssDatumWatchdog(Node):
         # One-shot latched publication of the locked datum. Published exactly
         # once inside _spawn_navsat_and_global (same instant the watchdog
         # spawns navsat_transform and map->odom goes live). Downstream
-        # consumers (mission_waypoint_loader) subscribe with TRANSIENT_LOCAL
+        # consumers (mission_manager) subscribe with TRANSIENT_LOCAL
         # and receive the latched message even if they connect minutes later
         # — so the mission CSV's ENU origin is byte-for-byte the same fix
         # that anchored the EKF datum.
@@ -765,7 +765,7 @@ class GnssDatumWatchdog(Node):
         )
 
         # Publish the locked datum on /gnss_datum (latched). Downstream nodes
-        # (e.g. mission_waypoint_loader) use this as their single source of
+        # (e.g. mission_manager) use this as their single source of
         # truth for the map-frame origin, ensuring they share the exact same
         # fix as the EKF.
         self._datum_pub.publish(fix)

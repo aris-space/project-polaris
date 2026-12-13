@@ -1,0 +1,10 @@
+# Make a mission file on the vehicle the active mission (autonomy_bringup_pkg/mission_manager, /mission_manager/load).
+# The file is validated first; on any error the current mission stays active. Refused while a mission runs.
+
+# Absolute path, or a file name in the package's missions/ folder or in the upload folder.
+string path
+---
+bool success
+# Human-readable result, e.g. the error or "loaded <name> (<n> waypoints)".
+string message
+string mission_id

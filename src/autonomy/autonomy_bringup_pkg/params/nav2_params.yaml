@@ -316,5 +316,6 @@ waypoint_follower:
       ultrasonic_topic: "/top/ultrasonic/distance"
       odom_topic: "/odometry/filtered/local"
       mode_topic: "/mode_control/current_mode"
-      meta_topic: "/mission_waypoints_meta"
+      mission_topic: "/mission/active"   # custom_msgs/Mission from mission_manager (latched)
+      match_tolerance_m: 0.3             # goal <-> mission waypoint XY match (not the list index)
       cmd_vel_topic: "/pixhawk/cmd_vel"

@@ -24,7 +24,8 @@
 #              choices (for choice)
 #   confirm:   text of a confirmation dialog before the action runs
 #   once_warning: text shown (with a confirmation) if the action already ran in this session
-#   also_stop: action id (same step) whose process is stopped as well (e.g. the mission on MANUAL)
+#   also_stop: action id, or list of ids (same step), whose processes are stopped as well (e.g. the
+#              mission on MANUAL)
 #   visible_if: predicate in startup_manager.py (VISIBLE_IF registry); the button is hidden otherwise
 
 steps:
@@ -51,11 +52,14 @@ steps:
         kind: process
         long_running: true
         cmd: ["ros2", "launch", "config_pkg", "start_system.launch.py", "start_foxglove:=false",
-              "autonomy:=true", "sbl_line_file:={sbl_line_file}", "sbl_mount:={sbl_mount}"]
+              "autonomy:=true", "mission_file:={mission_file}", "sbl_mount:={sbl_mount}"]
         args:
-          - {name: sbl_line_file, label: "SBL line", type: choice, default: "sbl_line_goldbach.csv",
-             choices: ["sbl_line_goldbach.csv", "sbl_line_goldbach_short.csv", "pool_mission.csv",
-                       "ice_measurement_goldbach_short.csv", "ice_measurement_goldbach_long.csv"]}
+          # Start-up mission. Can be changed later without a restart (step 12 "Load mission", or an
+          # upload from the Foxglove Mission Planner).
+          - {name: mission_file, label: "mission", type: choice, default: "sbl_line_goldbach.csv",
+             choices: &mission_files ["sbl_line_goldbach.csv", "sbl_line_goldbach_short.csv",
+                                      "pool_mission.csv", "ice_measurement_goldbach_short.csv",
+                                      "ice_measurement_goldbach_long.csv"]}
           - {name: sbl_mount, label: "SBL mount", type: choice, default: "top", choices: ["top", "bottom"]}
       - id: health
         label: "Run health check"
@@ -217,10 +221,24 @@ steps:
 
   - id: mission
     label: "12 · Mission"
-    hint: "Goes to the waypoint and holds there (armed + GUIDED). MANUAL on the joystick takes over."
+    hint: "Load a mission (or upload one from the Mission Planner), then run all its waypoints, or go to one waypoint and hold there (armed + GUIDED). MANUAL on the joystick takes over."
     requires: [nav2]
     checks: [mission]
     actions:
+      - id: load
+        label: "Load mission"
+        kind: param
+        node: /mission_manager
+        params: {mission_file: "{mission_file}"}
+        args:
+          - {name: mission_file, label: "mission", type: choice, default: "sbl_line_goldbach.csv",
+             choices: *mission_files}
+      - id: run
+        label: "Run mission (all waypoints)"
+        kind: process
+        long_running: true
+        cmd: ["ros2", "run", "autonomy_bringup_pkg", "wgs84_mission_starter"]
+        confirm: "Arm and switch to GUIDED, then run ALL waypoints of the loaded mission? At the end it disarms and switches to MANUAL."
       - id: go
         label: "Go to waypoint"
         kind: process
@@ -235,4 +253,4 @@ steps:
         topic: /pixhawk/mode_cmd
         msg_type: string
         data: "MANUAL"
-        also_stop: go
+        also_stop: [go, run]
