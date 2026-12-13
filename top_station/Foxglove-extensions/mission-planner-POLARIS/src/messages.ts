@@ -48,3 +48,33 @@ export function extractFix(message: unknown, receivedAt: number): Fix | undefine
 
   return { lat, lon, status, hAcc, receivedAt };
 }
+
+/**
+ * Yaw of the vehicle as a compass bearing (deg, 0 = north, clockwise) from nav_msgs/Odometry,
+ * geometry_msgs/Pose(WithCovariance)Stamped, sensor_msgs/Imu or foxglove.PoseInFrame.
+ * The quaternion is taken as ENU (REP-103: yaw 0 = east, counter-clockwise), like the EKF's
+ * /odometry/filtered/global in the map frame.
+ */
+export function extractHeadingDeg(message: unknown): number | undefined {
+  if (message == undefined || typeof message !== "object") {
+    return undefined;
+  }
+  const m = message as Record<string, unknown>;
+  const obj = (v: unknown): Record<string, unknown> | undefined =>
+    v != undefined && typeof v === "object" ? (v as Record<string, unknown>) : undefined;
+  const pose = obj(m.pose);
+  const q = obj(obj(obj(pose?.pose)?.orientation) ?? obj(pose?.orientation) ?? obj(m.orientation));
+  if (!q) {
+    return undefined;
+  }
+  const x = num(q.x) ?? 0;
+  const y = num(q.y) ?? 0;
+  const z = num(q.z);
+  const w = num(q.w);
+  if (z == undefined || w == undefined || x * x + y * y + z * z + w * w < 1e-6) {
+    return undefined;
+  }
+  const yaw = Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z));
+  const bearing = 90 - (yaw * 180) / Math.PI;
+  return ((bearing % 360) + 360) % 360;
+}

@@ -97,7 +97,28 @@ export type PositionSource = {
   label: string;
   color: string;
   visible: boolean;
+  /**
+   * Orientation for the marker arrow: nav_msgs/Odometry, a Pose(WithCovariance)Stamped or
+   * sensor_msgs/Imu in an ENU frame (yaw 0 = east, CCW). Empty = no arrow (plain dot).
+   */
+  headingTopic: string;
 };
+
+/** How a source's history is drawn: dots per fix + thin line (default), dots only, line only. */
+export type TrailStyle = "points+line" | "points" | "line";
+
+export const HEADING_SCHEMAS = [
+  "nav_msgs/msg/Odometry",
+  "nav_msgs/Odometry",
+  "geometry_msgs/msg/PoseStamped",
+  "geometry_msgs/PoseStamped",
+  "geometry_msgs/msg/PoseWithCovarianceStamped",
+  "geometry_msgs/PoseWithCovarianceStamped",
+  "sensor_msgs/msg/Imu",
+  "sensor_msgs/Imu",
+  "foxglove.PoseInFrame",
+  "foxglove_msgs/msg/PoseInFrame",
+];
 
 /** Colours given to new sources, in order (distinct on street and satellite maps). */
 export const SOURCE_COLORS = ["#f5a524", "#22c55e", "#e879f9", "#38bdf8", "#f87171", "#a3e635"];
@@ -123,6 +144,7 @@ export type Config = {
   vehicleHistory: number;
   /** New trail points closer than this (m) to the previous one are skipped. */
   vehicleMinSpacing: number;
+  trailStyle: TrailStyle;
   followVehicle: boolean;
   gnssTopic: string;
   showGnss: boolean;
@@ -138,11 +160,19 @@ export const DEFAULT_CONFIG: Config = {
   basemap: "osm",
   customTileUrl: "",
   sources: [
-    { id: "src-1", topic: "/gps/filtered/global", label: "EKF", color: "#f5a524", visible: true },
+    {
+      id: "src-1",
+      topic: "/gps/filtered/global",
+      label: "EKF",
+      color: "#f5a524",
+      visible: true,
+      headingTopic: "/odometry/filtered/global",
+    },
   ],
   vehicleHistoryMode: "all",
   vehicleHistory: 500,
   vehicleMinSpacing: 0.2,
+  trailStyle: "points+line",
   followVehicle: false,
   gnssTopic: "/fix",
   showGnss: true,

@@ -1,7 +1,7 @@
 import { SettingsTreeNodes, Topic } from "@foxglove/extension";
 
 import { analyzeMission, formatArea, formatDistance, formatLatLon } from "./geo";
-import { Config, MAX_SOURCES, POSITION_SCHEMAS } from "./types";
+import { Config, HEADING_SCHEMAS, MAX_SOURCES, POSITION_SCHEMAS } from "./types";
 
 /** Topics whose schema we can decode a lat/lon from (NavSatFix / LocationFix). */
 export function positionTopics(topics: readonly Topic[]): string[] {
@@ -23,6 +23,24 @@ export function buildSettingsNodes(config: Config, topics: readonly Topic[]): Se
     }
     if (!POSITION_SCHEMAS.includes(t.schemaName)) {
       return `Unsupported type ${t.schemaName} — use NavSatFix or LocationFix`;
+    }
+    return undefined;
+  };
+
+  const headingItems = topics
+    .filter((t) => HEADING_SCHEMAS.includes(t.schemaName))
+    .map((t) => t.name)
+    .sort();
+  const headingWarning = (topic: string): string | undefined => {
+    if (topic.length === 0 || topics.length === 0) {
+      return undefined;
+    }
+    const t = topics.find((x) => x.name === topic);
+    if (!t) {
+      return "Topic not available (yet)";
+    }
+    if (!HEADING_SCHEMAS.includes(t.schemaName)) {
+      return `Unsupported type ${t.schemaName} — use Odometry, PoseStamped or Imu`;
     }
     return undefined;
   };
@@ -72,6 +90,17 @@ export function buildSettingsNodes(config: Config, topics: readonly Topic[]): Se
         { type: "action", id: "clear-trail", label: "Clear trail", icon: "Clear" },
       ],
       fields: {
+        trailStyle: {
+          label: "Trail",
+          input: "select",
+          value: config.trailStyle,
+          options: [
+            { label: "Points + thin line", value: "points+line" },
+            { label: "Points only", value: "points" },
+            { label: "Line only", value: "line" },
+          ],
+          help: "Points show every stored fix, so jumps between estimates stay visible (like the Foxglove Map panel)",
+        },
         vehicleHistoryMode: {
           label: "History",
           input: "select",
@@ -135,6 +164,17 @@ export function buildSettingsNodes(config: Config, topics: readonly Topic[]): Se
                 placeholder: "/gps/filtered/global",
                 help: "sensor_msgs/NavSatFix or foxglove.LocationFix",
                 warning: topicWarning(src.topic),
+              },
+              headingTopic: {
+                label: "Heading topic",
+                input: "autocomplete",
+                value: src.headingTopic,
+                items: headingItems,
+                placeholder: "/odometry/filtered/global",
+                help:
+                  "Orientation for the arrow: nav_msgs/Odometry, PoseStamped or Imu, ENU (yaw 0 = east). " +
+                  "Empty = dot. A heading older than 3 s also shows a dot.",
+                warning: headingWarning(src.headingTopic),
               },
               label: { label: "Label", input: "string", value: src.label, placeholder: "e.g. EKF, RTK, SBL" },
               color: { label: "Color", input: "rgb", value: src.color },

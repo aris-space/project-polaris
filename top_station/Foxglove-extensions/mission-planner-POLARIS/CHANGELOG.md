@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.11.0
+
+- **Trail as points**: every stored fix is a dot joined by a thin line (like the Foxglove Map
+  panel), so jumps between fixes are visible instead of being drawn as a smooth path. Setting
+  *Trail*: points + line (default), points only, line only. Dots are drawn on one canvas, so long
+  trails stay fast.
+- **Heading from odometry**: each source has a *Heading topic* (default
+  `/odometry/filtered/global`; Odometry, Pose(WithCovariance)Stamped, Imu or PoseInFrame, ENU). The
+  arrow shows the real orientation; it is no longer derived from the path, so a position jump
+  doesn't turn it. No heading for 3 s -> plain dot.
+
 ## 1.10.0
 
 - **Several localisation sources** on the map to compare topics (e.g. EKF vs RTK vs SBL): each has

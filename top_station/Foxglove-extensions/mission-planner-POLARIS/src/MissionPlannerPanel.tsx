@@ -19,7 +19,7 @@ import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { analyzeMission, distanceM } from "./geo";
 import { HandleKind, MapCallbacks, MapController, Selection } from "./map/MapController";
-import { extractFix } from "./messages";
+import { extractFix, extractHeadingDeg } from "./messages";
 import { csvProblems, missionToCsv, vehicleMissionName } from "./missionCsv";
 import {
   ImportedMission,
@@ -92,6 +92,22 @@ function sourceName(s: PositionSource | undefined): string {
 }
 
 type SourceTrack = { topic: string; track: LatLon[]; head?: LatLon; lastAt?: number };
+/** Latest orientation of a source from its heading topic (compass deg) and when it arrived. */
+type SourceHeading = { topic: string; deg: number; at: number };
+
+/** A heading older than this (vs. the current time) is not drawn: the marker becomes a dot. */
+const HEADING_STALE_MS = 3000;
+
+/** heading topic -> ids of the sources using it. */
+function headingTopicToSourceIds(sources: PositionSource[]): Map<string, string[]> {
+  const m = new Map<string, string[]>();
+  for (const s of sources) {
+    if (s.headingTopic) {
+      m.set(s.headingTopic, [...(m.get(s.headingTopic) ?? []), s.id]);
+    }
+  }
+  return m;
+}
 
 /** topic -> ids of the sources showing it (two sources may use the same topic). */
 function topicToSourceIds(sources: PositionSource[]): Map<string, string[]> {
@@ -134,6 +150,7 @@ function loadConfig(initial: unknown): Config {
     ...DEFAULT_CONFIG,
     ...saved,
     sources: loadSources(saved),
+    trailStyle: saved.trailStyle === "points" || saved.trailStyle === "line" ? saved.trailStyle : "points+line",
     mode: saved.mode === "watch" ? "watch" : "plan",
     mission: normalizeMission(saved.mission),
     missionName: typeof saved.missionName === "string" ? saved.missionName : "",
@@ -153,7 +170,9 @@ function loadSources(saved: Partial<Config> & { vehicleTopic?: unknown; vehicleC
         topic: s.topic,
         label: typeof s.label === "string" ? s.label : "",
         color: typeof s.color === "string" && s.color ? s.color : SOURCE_COLORS[i % SOURCE_COLORS.length]!,
-        visible: s.visible,
+        // Layouts may lack the field: anything but an explicit false is visible.
+        visible: (s.visible as unknown) !== false,
+        headingTopic: typeof s.headingTopic === "string" ? s.headingTopic : "",
       }));
     if (list.length > 0) {
       return list;
@@ -164,6 +183,8 @@ function loadSources(saved: Partial<Config> & { vehicleTopic?: unknown; vehicleC
     {
       ...legacy,
       topic: typeof saved.vehicleTopic === "string" ? saved.vehicleTopic : legacy.topic,
+      headingTopic:
+        typeof saved.vehicleTopic !== "string" || saved.vehicleTopic === legacy.topic ? legacy.headingTopic : "",
       color: typeof saved.vehicleColor === "string" && saved.vehicleColor ? saved.vehicleColor : legacy.color,
     },
   ];
@@ -266,10 +287,12 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
    * the history setting), the latest raw position (marker) and when it arrived.
    */
   const tracksRef = useRef<Map<string, SourceTrack>>(new Map());
+  const headingsRef = useRef<Map<string, SourceHeading>>(new Map());
   const [trackVersion, setTrackVersion] = useState(0);
 
   const liveValue = {
     byTopic: topicToSourceIds(config.sources),
+    byHeadingTopic: headingTopicToSourceIds(config.sources),
     gnss: config.gnssTopic,
     keep: config.vehicleHistoryMode === "all" ? TRAIL_CAP : Math.max(0, config.vehicleHistory),
     minSpacing: Math.max(0, config.vehicleMinSpacing),
@@ -295,6 +318,7 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
           t.head = undefined;
           t.lastAt = undefined;
         }
+        headingsRef.current.clear();
         setTrackVersion((v) => v + 1);
         setGnssFix(undefined);
       }
@@ -303,7 +327,7 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
       if (!frame || frame.length === 0) {
         return;
       }
-      const { byTopic, gnss, keep, minSpacing } = live.current;
+      const { byTopic, byHeadingTopic, gnss, keep, minSpacing } = live.current;
       let trackChanged = false;
       let latestGnss: Fix | undefined;
       for (const ev of frame) {
@@ -330,6 +354,20 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
                     t.track.splice(0, t.track.length - keep);
                   }
                 }
+              }
+            }
+          }
+        }
+        const headingIds = byHeadingTopic.get(ev.topic);
+        if (headingIds) {
+          const deg = extractHeadingDeg(ev.message);
+          if (deg != undefined) {
+            for (const id of headingIds) {
+              const prev = headingsRef.current.get(id);
+              headingsRef.current.set(id, { topic: ev.topic, deg, at });
+              // Redraw on a visible change only (odometry runs at 20-50 Hz).
+              if (!prev || Math.abs(prev.deg - deg) >= 0.5 || prev.topic !== ev.topic) {
+                trackChanged = true;
               }
             }
           }
@@ -363,16 +401,25 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
     renderDone?.();
   }, [renderDone]);
 
-  const sourceTopicsKey = config.sources.map((s) => `${s.id}=${s.topic}`).join("|");
+  const sourceTopicsKey = config.sources.map((s) => `${s.id}=${s.topic}>${s.headingTopic}`).join("|");
   useEffect(() => {
     const subs = [
       ...new Set(
-        [...config.sources.map((s) => s.topic), config.gnssTopic, VEHICLE_MISSION_TOPIC].filter(
+        [
+          ...config.sources.flatMap((s) => [s.topic, s.headingTopic]),
+          config.gnssTopic,
+          VEHICLE_MISSION_TOPIC,
+        ].filter(
           (t) => t.length > 0,
         ),
       ),
     ];
     context.subscribe(subs.map((topic) => ({ topic })));
+    for (const [id, h] of headingsRef.current) {
+      if (config.sources.find((x) => x.id === id)?.headingTopic !== h.topic) {
+        headingsRef.current.delete(id);
+      }
+    }
     // Reset a source's trail when its topic changes; drop removed sources.
     const keepIds = new Set(config.sources.map((s) => s.id));
     for (const [id, t] of tracksRef.current) {
@@ -980,6 +1027,17 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
     }
   }, [mission, tool]);
 
+  /** The source's heading if its topic matches and it is recent; else undefined (dot marker). */
+  const freshHeading = (s: PositionSource): number | undefined => {
+    const h = headingsRef.current.get(s.id);
+    if (h?.topic !== s.headingTopic || Math.abs(now - h.at) > HEADING_STALE_MS) {
+      return undefined;
+    }
+    return h.deg;
+  };
+  // Re-run the map update when a heading turns stale / fresh (time passes without messages).
+  const headingFreshKey = config.sources.map((s) => (freshHeading(s) == undefined ? "0" : "1")).join("");
+
   // Primary = the first visible source (Follow / Center on vehicle / first auto-fit use it).
   const visibleSources = config.sources.filter((s) => s.visible);
   const primary = visibleSources[0];
@@ -988,12 +1046,19 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
     mapRef.current?.setSources(
       visibleSources.map((s) => {
         const t = tracksRef.current.get(s.id);
-        return { id: s.id, color: s.color, track: t?.track ?? [], head: t?.head, primary: s === primary };
+        return {
+          id: s.id,
+          color: s.color,
+          track: t?.track ?? [],
+          head: t?.head,
+          primary: s === primary,
+          headingDeg: freshHeading(s),
+        };
       }),
-      { follow: config.followVehicle },
+      { follow: config.followVehicle, style: config.trailStyle },
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trackVersion, sourcesKey, config.followVehicle]);
+  }, [trackVersion, sourcesKey, config.followVehicle, config.trailStyle, headingFreshKey]);
 
   useEffect(() => {
     mapRef.current?.setGnss(config.showGnss ? gnssFix : undefined);
@@ -1042,7 +1107,7 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
             updateConfig({
               sources: [
                 ...cur,
-                { id: `src-${Date.now().toString(36)}`, topic: "", label: "", color, visible: true },
+                { id: `src-${Date.now().toString(36)}`, topic: "", label: "", color, visible: true, headingTopic: "" },
               ],
             });
           }
@@ -1072,6 +1137,8 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
                 return { ...x, topic: typeof value === "string" ? value.trim() : "" };
               case "label":
                 return { ...x, label: typeof value === "string" ? value.trim() : "" };
+              case "headingTopic":
+                return { ...x, headingTopic: typeof value === "string" ? value.trim() : "" };
               case "color":
                 return { ...x, color: typeof value === "string" && value ? value : x.color };
               case "visible":
@@ -1100,6 +1167,9 @@ function MissionPlannerPanel({ context }: { context: PanelExtensionContext }): R
           updateConfig({ vehicleHistory: Number.isFinite(n) ? Math.min(100000, Math.max(0, n)) : 0 });
           break;
         }
+        case "trailStyle":
+          updateConfig({ trailStyle: value === "points" || value === "line" ? value : "points+line" });
+          break;
         case "vehicleHistoryMode":
           updateConfig({ vehicleHistoryMode: value === "last" ? "last" : "all" });
           break;

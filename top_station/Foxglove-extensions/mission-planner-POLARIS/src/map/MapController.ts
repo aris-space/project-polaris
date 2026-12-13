@@ -11,7 +11,7 @@ import {
   waypointIcon,
 } from "./icons";
 import { analyzeMission, distanceM, formatDistance, routePoints } from "../geo";
-import { Basemap, Fix, LatLon, MapView, Mission, PolygonKind, Tool } from "../types";
+import { Basemap, Fix, LatLon, MapView, Mission, PolygonKind, Tool, TrailStyle } from "../types";
 
 export type HandleKind = "safe" | "path" | "start" | "survey";
 
@@ -645,8 +645,16 @@ export class MapController {
    * is the primary: Follow keeps it in view.
    */
   public setSources(
-    sources: Array<{ id: string; color: string; track: LatLon[]; head: LatLon | undefined; primary: boolean }>,
-    opts: { follow: boolean },
+    sources: Array<{
+      id: string;
+      color: string;
+      track: LatLon[];
+      head: LatLon | undefined;
+      primary: boolean;
+      /** Compass heading for the arrow (from the source's odometry topic); undefined = dot. */
+      headingDeg: number | undefined;
+    }>,
+    opts: { follow: boolean; style: TrailStyle },
   ): void {
     const seen = new Set<string>();
     let primaryPos: LatLon | undefined;
@@ -657,7 +665,12 @@ export class MapController {
         layer = new VehicleLayer(this.#map);
         this.#vehicles.set(src.id, layer);
       }
-      const pos = layer.update(src.track, src.head, { color: src.color, primary: src.primary });
+      const pos = layer.update(src.track, src.head, {
+        color: src.color,
+        primary: src.primary,
+        headingDeg: src.headingDeg,
+        style: opts.style,
+      });
       if (src.primary) {
         primaryPos = pos;
       }
