@@ -121,7 +121,11 @@ export function segmentLabelIcon(
 }
 
 /** Vehicle marker: arrow when heading is known, dot otherwise. Colour via CSS variable. */
-export function vehicleIcon(color: string, headingDeg: number | undefined): L.DivIcon {
+export function vehicleIcon(
+  color: string,
+  headingDeg: number | undefined,
+  { primary }: { primary: boolean } = { primary: true },
+): L.DivIcon {
   const body =
     headingDeg == undefined
       ? `<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="7" class="mp-veh-shape"/></svg>`
@@ -130,7 +134,7 @@ export function vehicleIcon(color: string, headingDeg: number | undefined): L.Di
         )}deg)"><path d="M14 2 L24 25 L14 19.5 L4 25 Z" class="mp-veh-shape"/></svg>`;
   return L.divIcon({
     className: "mp-icon",
-    html: `<div class="mp-vehicle" style="--veh:${color}">${body}</div>`,
+    html: `<div class="mp-vehicle${primary ? "" : " mp-vehicle--secondary"}" style="--veh:${color}">${body}</div>`,
     iconSize: [28, 28],
     iconAnchor: [14, 14],
   });

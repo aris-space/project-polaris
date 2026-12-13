@@ -1,7 +1,7 @@
 import { SettingsTreeNodes, Topic } from "@foxglove/extension";
 
 import { analyzeMission, formatArea, formatDistance, formatLatLon } from "./geo";
-import { Config, POSITION_SCHEMAS } from "./types";
+import { Config, MAX_SOURCES, POSITION_SCHEMAS } from "./types";
 
 /** Topics whose schema we can decode a lat/lon from (NavSatFix / LocationFix). */
 export function positionTopics(topics: readonly Topic[]): string[] {
@@ -60,17 +60,18 @@ export function buildSettingsNodes(config: Config, topics: readonly Topic[]): Se
     vehicle: {
       label: "Vehicle position",
       icon: "Points",
-      actions: [{ type: "action", id: "clear-trail", label: "Clear trail", icon: "Clear" }],
-      fields: {
-        vehicleTopic: {
-          label: "Topic",
-          input: "autocomplete",
-          value: config.vehicleTopic,
-          items,
-          placeholder: "/gps/filtered/global",
-          help: "sensor_msgs/NavSatFix or foxglove.LocationFix",
-          warning: topicWarning(config.vehicleTopic),
+      actions: [
+        {
+          type: "action",
+          id: "add-source",
+          label: "Add source",
+          icon: "Add",
+          display: "inline",
+          disabled: config.sources.length >= MAX_SOURCES,
         },
+        { type: "action", id: "clear-trail", label: "Clear trail", icon: "Clear" },
+      ],
+      fields: {
         vehicleHistoryMode: {
           label: "History",
           input: "select",
@@ -103,9 +104,45 @@ export function buildSettingsNodes(config: Config, topics: readonly Topic[]): Se
           precision: 2,
           help: "Skip new trail points closer than this to the previous one — filters GNSS jitter while the vehicle is still",
         },
-        vehicleColor: { label: "Color", input: "rgb", value: config.vehicleColor },
-        followVehicle: { label: "Follow vehicle", input: "boolean", value: config.followVehicle },
+        followVehicle: {
+          label: "Follow vehicle",
+          input: "boolean",
+          value: config.followVehicle,
+          help: "Follows the primary source (the first visible one)",
+        },
       },
+      children: Object.fromEntries(
+        config.sources.map((src, i) => [
+          src.id,
+          {
+            label: `${i === 0 ? "★ " : ""}${src.label || src.topic || "new source"}`,
+            visible: src.visible,
+            defaultExpansionState: src.topic ? "collapsed" : "expanded",
+            actions: [
+              ...(i > 0
+                ? [{ type: "action" as const, id: "make-primary", label: "Make primary", icon: "Star" as const }]
+                : []),
+              ...(config.sources.length > 1
+                ? [{ type: "action" as const, id: "remove-source", label: "Remove", icon: "Delete" as const }]
+                : []),
+            ],
+            fields: {
+              topic: {
+                label: "Topic",
+                input: "autocomplete",
+                value: src.topic,
+                items,
+                placeholder: "/gps/filtered/global",
+                help: "sensor_msgs/NavSatFix or foxglove.LocationFix",
+                warning: topicWarning(src.topic),
+              },
+              label: { label: "Label", input: "string", value: src.label, placeholder: "e.g. EKF, RTK, SBL" },
+              color: { label: "Color", input: "rgb", value: src.color },
+              visible: { label: "Visible", input: "boolean", value: src.visible },
+            },
+          },
+        ]),
+      ),
     },
     gnss: {
       label: "GNSS start point",

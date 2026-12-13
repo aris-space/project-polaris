@@ -89,6 +89,20 @@ export type Basemap = "osm" | "satellite" | "custom";
 
 export type MapView = { lat: number; lon: number; zoom: number };
 
+/** One localisation topic shown on the map. */
+export type PositionSource = {
+  id: string;
+  topic: string;
+  /** Short name for the legend, e.g. "EKF", "RTK", "SBL". Empty = the topic. */
+  label: string;
+  color: string;
+  visible: boolean;
+};
+
+/** Colours given to new sources, in order (distinct on street and satellite maps). */
+export const SOURCE_COLORS = ["#f5a524", "#22c55e", "#e879f9", "#38bdf8", "#f87171", "#a3e635"];
+export const MAX_SOURCES = 6;
+
 export type Config = {
   mode: PanelMode;
   mission: Mission;
@@ -99,13 +113,16 @@ export type Config = {
   missions: SavedMission[];
   basemap: Basemap;
   customTileUrl: string;
-  vehicleTopic: string;
+  /**
+   * Localisation sources shown on the map (each its own marker + trail), to compare topics.
+   * The FIRST one is the primary: Follow / Center on vehicle use it.
+   */
+  sources: PositionSource[];
   /** "all" keeps every trail point (thinned by vehicleMinSpacing), "last" keeps vehicleHistory points. */
   vehicleHistoryMode: "all" | "last";
   vehicleHistory: number;
   /** New trail points closer than this (m) to the previous one are skipped. */
   vehicleMinSpacing: number;
-  vehicleColor: string;
   followVehicle: boolean;
   gnssTopic: string;
   showGnss: boolean;
@@ -120,11 +137,12 @@ export const DEFAULT_CONFIG: Config = {
   missions: [],
   basemap: "osm",
   customTileUrl: "",
-  vehicleTopic: "/gps/filtered/global",
+  sources: [
+    { id: "src-1", topic: "/gps/filtered/global", label: "EKF", color: "#f5a524", visible: true },
+  ],
   vehicleHistoryMode: "all",
   vehicleHistory: 500,
   vehicleMinSpacing: 0.2,
-  vehicleColor: "#f5a524",
   followVehicle: false,
   gnssTopic: "/fix",
   showGnss: true,

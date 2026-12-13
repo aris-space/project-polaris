@@ -1372,6 +1372,92 @@
   background: var(--mp-warn);
 }
 
+/* ---------- Localisation sources ---------- */
+
+.mp-vehicle--secondary {
+  transform: scale(0.8);
+  opacity: 0.95;
+}
+.mp-legend {
+  position: absolute;
+  right: 10px;
+  bottom: 72px; /* above the scale bar + status bar */
+  z-index: 1000;
+  min-width: 230px;
+  padding: 6px 6px 4px;
+  background: var(--mp-bg);
+  border: 1px solid var(--mp-border);
+  border-radius: 10px;
+  box-shadow: var(--mp-shadow);
+  backdrop-filter: blur(10px);
+  font-size: 11px;
+}
+.mp-legend-head,
+.mp-legend-row {
+  display: grid;
+  grid-template-columns: 1fr 54px 64px;
+  align-items: center;
+  gap: 6px;
+}
+.mp-legend-head {
+  padding: 0 6px 4px;
+  color: var(--mp-fg-muted);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.mp-legend-head span:not(:first-child),
+.mp-legend-age,
+.mp-legend-dist {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.mp-legend-row {
+  width: 100%;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--mp-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mp-legend-row:hover {
+  background: var(--mp-hover);
+}
+.mp-legend-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.mp-legend-swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px #fff;
+}
+.mp-legend-star {
+  color: var(--mp-wait);
+  font-size: 10px;
+}
+.mp-legend-row--stale .mp-legend-age {
+  color: var(--mp-warn);
+}
+.mp-legend-row--hidden {
+  opacity: 0.45;
+}
+.mp-legend-row--hidden .mp-legend-name {
+  text-decoration: line-through;
+}
+
 /* ---------- Toast ---------- */
 
 .mp-toast {

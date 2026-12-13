@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.10.0
+
+- **Several localisation sources** on the map to compare topics (e.g. EKF vs RTK vs SBL): each has
+  its own topic, label, colour, marker and trail; add up to 6, hide, remove, or make one primary.
+- The **primary** source (★, first visible) drives Follow, Center on vehicle and the first
+  auto-zoom; secondary markers are drawn slightly smaller.
+- **Legend** (with 2+ sources): last-fix age per source and distance to the primary; click a row to
+  hide/show it.
+- Older layouts migrate: their vehicle topic and colour become the first source.
+
 ## 1.9.0
 
 - **Send to vehicle**: uploads the mission as a CSV to `mission_manager`

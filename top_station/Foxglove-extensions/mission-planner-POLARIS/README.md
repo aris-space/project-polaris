@@ -142,11 +142,20 @@ A library file has `"format": "polaris-mission-library"` and a `missions` array 
 
 This works like the stock Map panel. Under **Vehicle position** in the panel settings you set:
 
-- the **Topic**: any `sensor_msgs/NavSatFix` or `foxglove.LocationFix`. The default is `/gps/filtered/global`, the global EKF estimate.
-- **History**: **All points** (default) keeps the whole trail; **Last N points** keeps a sliding window (0 = marker only). A **Clear trail** action resets it.
+- **History**: **All points** (default) keeps the whole trail; **Last N points** keeps a sliding window (0 = marker only). A **Clear trail** action resets every trail.
 - **Min. point spacing**: new trail points closer than this to the previous one are skipped (default 0.2 m), so GNSS jitter while stationary doesn't scribble.
-- the **Color**.
 - **Follow vehicle**: also available as a button. It centres once, then only re-centres when the vehicle leaves the middle half of the view, so the map doesn't shake with GNSS noise. Dragging the map turns follow off.
+
+### Comparing localisation sources
+
+Each **source** is one topic with its own marker and trail. **Add source** (+ on the Vehicle position row, up to 6) to compare, for example, the EKF (`/gps/filtered/global`) against raw RTK (`/fix`) or an SBL fix. Per source:
+
+- **Topic**: any `sensor_msgs/NavSatFix` or `foxglove.LocationFix`.
+- **Label** (e.g. EKF, RTK, SBL; empty = the topic) and **Color** (new sources get distinct colours).
+- **Visible**: the eye in the settings tree, or click the row in the legend.
+- **Make primary** / **Remove** in the source's menu. The **primary** (★, the first visible source) is drawn on top at full size; Follow, Center on vehicle and the first auto-zoom use it. Secondary markers are slightly smaller.
+
+With two or more sources a **legend** (bottom right) lists each one with the age of its last fix (orange after 5 s) and its distance to the primary's latest position, so you can read the disagreement between estimates directly. Changing a source's topic clears only that source's trail. Layouts from before 1.10 keep their topic and colour as the first source.
 
 The marker becomes a heading arrow (course over ground) once the vehicle has moved 1.5 m; it holds its heading while stationary. The trail is cleared when you seek in a recording.
 

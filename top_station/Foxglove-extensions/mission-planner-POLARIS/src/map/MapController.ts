@@ -1,16 +1,16 @@
 import * as L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
+import { VehicleLayer } from "./VehicleLayer";
 import {
   gnssIcon,
   midpointIcon,
   segmentLabelIcon,
   startIcon,
-  vehicleIcon,
   vertexIcon,
   waypointIcon,
 } from "./icons";
-import { analyzeMission, bearingDeg, distanceM, formatDistance, routePoints } from "../geo";
+import { analyzeMission, distanceM, formatDistance, routePoints } from "../geo";
 import { Basemap, Fix, LatLon, MapView, Mission, PolygonKind, Tool } from "../types";
 
 export type HandleKind = "safe" | "path" | "start" | "survey";
@@ -89,16 +89,9 @@ export class MapController {
   #rubber: L.Polyline;
   #rubberClose: L.Polyline;
   #rubberLabel: L.Marker;
-  #vehicleMarker?: L.Marker;
-  #vehicleKey = "";
   #gnssMarker?: L.Marker;
   #startMarker?: L.Marker;
-  #trail?: L.Polyline;
-  #trailCount = 0;
-  #trailFirst?: LatLon;
-  #trailColor = "";
-  #heading?: number;
-  #headingAnchor?: LatLon;
+  #vehicles = new Map<string, VehicleLayer>();
   #followWasOn = false;
   #selection: Selection;
   #editable = true;
@@ -648,95 +641,48 @@ export class MapController {
   // ---------------------------------------------------------------- vehicle
 
   /**
-   * Draw the vehicle trail (stored points) and marker (latest raw position).
-   * The trail polyline is appended incrementally while the history only grows,
-   * and rebuilt when the window slides, is cleared or the colour changes.
+   * Draw every localisation source (marker + trail each). The first visible one with a position
+   * is the primary: Follow keeps it in view.
    */
-  public setVehicle(
-    track: LatLon[],
-    head: LatLon | undefined,
-    opts: { color: string; follow: boolean },
+  public setSources(
+    sources: Array<{ id: string; color: string; track: LatLon[]; head: LatLon | undefined; primary: boolean }>,
+    opts: { follow: boolean },
   ): void {
-    const { color, follow } = opts;
-    const last = head ?? track[track.length - 1];
-    if (!last) {
-      this.#trail?.remove();
-      this.#trail = undefined;
-      this.#trailCount = 0;
-      this.#trailFirst = undefined;
-      this.#vehicleMarker?.remove();
-      this.#vehicleMarker = undefined;
-      this.#vehicleKey = "";
-      this.#heading = undefined;
-      this.#headingAnchor = undefined;
-      this.#followWasOn = follow;
-      return;
-    }
-
-    // --- trail
-    if (track.length < 2) {
-      this.#trail?.remove();
-      this.#trail = undefined;
-    } else if (!this.#trail || this.#trailColor !== color) {
-      this.#trail?.remove();
-      this.#trail = L.polyline(track.map(toLL), {
-        pane: "mp-trail",
-        interactive: false,
-        color,
-        weight: 2.5,
-        opacity: 0.85,
-      }).addTo(this.#map);
-      this.#trailColor = color;
-    } else if (track[0] === this.#trailFirst && track.length >= this.#trailCount) {
-      for (let i = this.#trailCount; i < track.length; i++) {
-        this.#trail.addLatLng(toLL(track[i]!));
+    const seen = new Set<string>();
+    let primaryPos: LatLon | undefined;
+    for (const src of sources) {
+      seen.add(src.id);
+      let layer = this.#vehicles.get(src.id);
+      if (!layer) {
+        layer = new VehicleLayer(this.#map);
+        this.#vehicles.set(src.id, layer);
       }
-    } else {
-      this.#trail.setLatLngs(track.map(toLL));
-    }
-    this.#trailFirst = track[0];
-    this.#trailCount = track.length;
-
-    // --- heading: course over ground. Only updated once the vehicle has really
-    // moved >= 1.5 m from where the heading was last computed, so GNSS jitter
-    // while (nearly) stationary can never twist the arrow.
-    if (!this.#headingAnchor) {
-      this.#headingAnchor = track[0] ?? last;
-    }
-    if (distanceM(this.#headingAnchor, last) >= 1.5) {
-      this.#heading = bearingDeg(this.#headingAnchor, last);
-      this.#headingAnchor = last;
-    }
-    const heading = this.#heading;
-    const key = `${color}|${heading == undefined ? "dot" : heading.toFixed(0)}`;
-    if (!this.#vehicleMarker) {
-      this.#vehicleMarker = L.marker(toLL(last), {
-        icon: vehicleIcon(color, heading),
-        pane: "mp-vehicle",
-        interactive: false,
-        keyboard: false,
-      }).addTo(this.#map);
-    } else {
-      this.#vehicleMarker.setLatLng(toLL(last));
-      if (key !== this.#vehicleKey) {
-        this.#vehicleMarker.setIcon(vehicleIcon(color, heading));
+      const pos = layer.update(src.track, src.head, { color: src.color, primary: src.primary });
+      if (src.primary) {
+        primaryPos = pos;
       }
     }
-    this.#vehicleKey = key;
+    for (const [id, layer] of this.#vehicles) {
+      if (!seen.has(id)) {
+        layer.remove();
+        this.#vehicles.delete(id);
+      }
+    }
 
-    // --- follow: centre once when enabled, afterwards only re-centre when the
-    // vehicle leaves the middle half of the view (no per-fix jitter).
-    if (follow && !this.#dragging) {
+    // Follow: centre once when enabled, afterwards only re-centre when the primary leaves the
+    // middle half of the view (no per-fix jitter).
+    const follow = opts.follow && primaryPos != undefined;
+    if (follow && primaryPos && !this.#dragging) {
       if (!this.#followWasOn) {
-        this.#panQuietly(last, { animate: false });
+        this.#panQuietly(primaryPos, { animate: false });
       } else {
         const size = this.#map.getSize();
-        const p = this.#map.latLngToContainerPoint(toLL(last));
+        const p = this.#map.latLngToContainerPoint(toLL(primaryPos));
         if (
           Math.abs(p.x - size.x / 2) > size.x * 0.25 ||
           Math.abs(p.y - size.y / 2) > size.y * 0.25
         ) {
-          this.#panQuietly(last, { animate: true });
+          this.#panQuietly(primaryPos, { animate: true });
         }
       }
     }
