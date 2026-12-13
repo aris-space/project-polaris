@@ -12,21 +12,22 @@ the spline passes through every planner point and every sample between them. Lim
 curvature (corners the vehicle can drive) is the planner's job. A sharp corner in the plan stays
 sharp and shows up as a large curvature; max_abs_curvature reports it, but nothing is changed.
 
-Build pipeline (ArcLengthPath.from_points), one step per function below:
+Build pipeline (ArcLengthPath.from_points):
 
-    planner points (+ v_ref per point)
-      0. clean:      drop repeated points (zero-length segments have no direction)
-      1. sample:     samples every sample_step metres along the curve the planner points
-                     describe, keeping every planner point itself as a sample:
-                       segments="curve" (default): first a cubic spline through the planner
-                         points (chord-length parameter), then sample THAT spline densely
-                       segments="straight": sample the straight lines between the points
-                         (only for corner points of straight segments, e.g. today's waypoints)
-      2. arc length: sum the chord lengths between neighbouring samples -> theta_j, total length L
-      3. fit:        cubic splines x_ref(theta), y_ref(theta) through ALL samples
-      4. refit:      the fitted curve is slightly longer than the chords, so re-measure its arc
-                     length at the samples and fit again over the corrected theta
-      5. speed:      v_ref(theta), piecewise linear over the samples
+    planner points (+ v_ref per point), taken as points ON a smooth path
+      0. clean:   drop repeated points (zero-length segments have no direction)
+      1. curve:   cubic splines x(s), y(s) through the planner points. The path can turn back, so
+                  it is no function y = f(x); both coordinates are functions of a parameter s, the
+                  running straight-line distance between the planner points (a first guess at
+                  the arc length, so that uneven spacing does not make the spline overshoot)
+      2. measure: samples every sample_step metres or less along that curve (every planner point
+                  is one). The arc length of the curve at each sample: sum the chords along it on
+                  a grid MEASURE_PER_SAMPLE times finer (~2.5 mm) -> theta_j, total length L
+      3. fit:     the final cubic splines x_ref(theta), y_ref(theta) through all samples
+      4. speed:   v_ref(theta), piecewise linear over the samples
+
+    The samples are the knots of the final path (one cubic per <= sample_step); the fine grid
+    only measures the length and is thrown away.
 
 Evaluation (analytic, from the spline polynomials; all accept scalars or arrays of theta):
     position(theta)   p_ref(theta)                          [m], shape (..., 2)
@@ -46,6 +47,8 @@ Conventions: world frame ENU (x east, y north), angles counter-clockwise from x,
 """
 
 import numpy as np
+
+MEASURE_PER_SAMPLE = 20   # measuring grid points per sample interval (5 cm / 20 = 2.5 mm)
 
 
 # ======================================================================================
@@ -224,7 +227,7 @@ def _thomas(lower, main, upper, rhs):
 
 
 # ======================================================================================
-# Build steps 0-2: clean the input, sample densely, arc length from chords
+# Build helpers: clean the input, chord length, sample parameters
 # ======================================================================================
 
 def _clean(points, v_ref, min_dist=1e-6):
@@ -236,69 +239,20 @@ def _clean(points, v_ref, min_dist=1e-6):
     return points[keep], v_ref[keep]
 
 
-def _sample_straight(points, v_ref, sample_step):
-    """
-    Step 1, segments="straight": dense samples on the straight lines between planner points.
-
-    Right only if the planner means straight segments with corners (a polyline). Every planner
-    point is kept; between two points that are more than sample_step apart, points are added
-    evenly on the line between them (k = ceil(distance / sample_step) equal pieces). Their speed
-    v_ref is interpolated linearly between the two planner points.
-
-    Do NOT use this for points that lie on a curve: the added points then lie on the chords, which
-    sag below the curve (by c^2 / (8 R) in the middle of a chord of length c on a radius R). The
-    spline through them is straight between the planner points and makes the whole change of
-    direction at each planner point, so its curvature becomes a row of spikes instead of 1/R.
-
-    Returns samples (k, 2) and their speeds (k,).
-    """
-    samples = [points[0]]
-    speeds = [v_ref[0]]
-    for i in range(len(points) - 1):
-        p0, p1 = points[i], points[i + 1]
-        k = max(1, int(np.ceil(np.linalg.norm(p1 - p0) / sample_step)))
-        for f in np.arange(1, k + 1) / k:            # f = 1/k, 2/k, ..., 1 (the end is p1 itself)
-            samples.append(p0 + f * (p1 - p0))
-            speeds.append(v_ref[i] + f * (v_ref[i + 1] - v_ref[i]))
-    return np.array(samples), np.array(speeds)
-
-
-def _sample_curve(points, v_ref, sample_step, end="not-a-knot", end_tangents=None):
-    """
-    Step 1, segments="curve": dense samples along the smooth curve through the planner points.
-
-    The planner points are taken as points ON a smooth path. How the path runs between them is
-    decided by a cubic spline through only the planner points, which bends evenly along a curve
-    (nothing forces it to be straight between the points). Its parameter is the chord length
-    between the planner points: a first estimate of the arc length, so that unevenly spaced
-    points are handled well. That spline is then sampled every sample_step metres or less; every
-    planner point is one of the samples (it is a knot of the spline).
-
-    Conditions (no smoothing is done, so the input has to provide them):
-      - the points describe a curve: for sparse corner points of straight segments the spline
-        swings out between them (use segments="straight" for those)
-      - the points are not noisy: an interpolating spline passes noise into the curvature
-      - the end condition (see CubicSpline1D) decides the shape over the first/last 3-4 planner
-        points; this first fit through the sparse planner points is where it matters most
-
-    Returns samples (k, 2) and their speeds (k,), the speed interpolated linearly in chord length.
-    """
-    chord = _chord_length(points)
-    sx, sy = _fit_xy(chord, points, end, end_tangents)
-
-    # Sampling parameters: per planner segment k equal steps of at most sample_step, end included.
-    params = [chord[:1]]
-    for i in range(len(points) - 1):
-        k = max(1, int(np.ceil((chord[i + 1] - chord[i]) / sample_step)))
-        params.append(chord[i] + np.arange(1, k + 1) / k * (chord[i + 1] - chord[i]))
-    params = np.concatenate(params)
-    samples = np.column_stack([sx(params), sy(params)])
-    return samples, np.interp(params, chord, v_ref)
-
-
 def _chord_length(points):
-    """Step 2: cumulative chord length, theta_0 = 0, theta_j = sum of |p_k - p_{k-1}| for k <= j."""
+    """Running straight-line distance along the points: 0, |p_1 - p_0|, + |p_2 - p_1|, ..."""
     return np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))])
+
+
+def _sample_params(s, sample_step):
+    """
+    Step 2: parameter values of the samples. Each interval between two planner points is cut into
+    k = ceil(length / sample_step) equal pieces, end included, so every planner point is a sample.
+    (The 1e-9 keeps ceil(0.1 / 0.05) at 2: 0.1 is stored as 0.1000000000000004.)
+    """
+    k = np.maximum(1, np.ceil(np.diff(s) / sample_step - 1e-9).astype(int))
+    pieces = [s[i] + np.arange(1, k[i] + 1) / k[i] * (s[i + 1] - s[i]) for i in range(len(k))]
+    return np.concatenate([s[:1]] + pieces)
 
 
 def _fit_xy(theta, points, end, end_tangents):
@@ -361,23 +315,23 @@ class ArcLengthPath:
     # --- Build -----------------------------------------------------------------------------
 
     @classmethod
-    def from_points(cls, points, v_ref=None, segments="curve", sample_step=0.05, refits=1,
-                    end="not-a-knot", end_tangents=None):
+    def from_points(cls, points, v_ref=None, sample_step=0.05, end="not-a-knot", end_tangents=None):
         """
         Build the path from the planner's points.
 
-        points:      (n, 2) x, y [m], n >= 2, in the plan's frame (map)
+        points:      (n, 2) x, y [m], n >= 2, in the plan's frame (map). Taken as points ON a
+                     smooth path. Conditions (nothing is smoothed, so the input has to provide
+                     them): the points are dense enough to describe the curve (sparse corner
+                     points of straight lanes make the spline swing out between them), and not
+                     noisy (an interpolating spline passes noise into the curvature).
         v_ref:       (n,) speed per point [m/s], or a single number for the whole path,
                      or None (then v_ref(theta) = 0 and only the geometry is used)
-        segments:    what the points describe (see step 1): "curve" = points on a smooth path
-                     (the planner), "straight" = corners of straight segments (waypoints)
         sample_step: largest distance between neighbouring samples [m], "every few centimetres".
-                     The spline goes through every sample, so this also is the knot spacing
+                     The samples are the knots of the final splines, so this is the knot spacing
                      wherever the planner points are further apart.
-        refits:      number of arc-length corrections (step 4); 1 is enough in practice
         end:         spline end condition, "not-a-knot" (default), "natural" or "clamped"
-                     (see CubicSpline1D). Used for every fit, so the dense fits keep the shape
-                     the first fit gave the ends.
+                     (see CubicSpline1D). It decides the shape over the first/last 3-4 planner
+                     points in step 1; the final fit uses it too, so it keeps that shape.
         end_tangents: (t_start, t_end) direction vectors at the first and last point, only for
                      end="clamped", e.g. from the planner's start and end heading
         """
@@ -386,37 +340,33 @@ class ArcLengthPath:
             v_ref = 0.0
         v_ref = np.broadcast_to(np.asarray(v_ref, dtype=float), (len(points),)).copy()
 
-        # Step 0 and 1: clean, check, sample densely.
+        # Step 0: clean and check.
         points, v_ref = _clean(points, v_ref)
         if len(points) < 2:
             raise ValueError("the path needs at least two distinct points")
         _check_no_reversal(points)
-        if segments == "curve":
-            samples, v_samples = _sample_curve(points, v_ref, sample_step, end, end_tangents)
-        elif segments == "straight":
-            samples, v_samples = _sample_straight(points, v_ref, sample_step)
-        else:
-            raise ValueError('segments must be "curve" or "straight"')
 
-        # Step 2: arc length by summing the chords between neighbouring samples.
-        theta = _chord_length(samples)
+        # Step 1: the curve through the planner points, x(s) and y(s), with s = running
+        # straight-line distance between them. The points keep their x and y.
+        s = _chord_length(points)
+        cx, cy = _fit_xy(s, points, end, end_tangents)
 
-        # Step 3: interpolating splines through ALL samples, one for x and one for y, over theta.
+        # Step 2: samples along that curve, and the curve's arc length at each. Between two
+        # samples the curve is a little longer than the chord, so the chords are summed on a grid
+        # MEASURE_PER_SAMPLE times finer. Every sample is on that grid (fraction 0 of its
+        # interval, see _fine_grid), so its arc length is every MEASURE_PER_SAMPLE-th entry.
+        s_samples = _sample_params(s, sample_step)
+        samples = np.column_stack([cx(s_samples), cy(s_samples)])
+        fine = _fine_grid(s_samples, per_segment=MEASURE_PER_SAMPLE)
+        arc = _chord_length(np.column_stack([cx(fine), cy(fine)]))
+        theta = arc[::MEASURE_PER_SAMPLE]
+
+        # Step 3: the final splines x_ref(theta), y_ref(theta) through all samples. Same points,
+        # practically the same curve as step 1, but now theta = metres along it (|p_ref'| = 1).
         sx, sy = _fit_xy(theta, samples, end, end_tangents)
 
-        # Step 4: refit. Between two samples the spline is a curve, the chord a straight line, so
-        # the curve is slightly longer and theta is only approximately its arc length
-        # (|p_ref'| a little above 1). Measure the fitted curve's own arc length at every sample
-        # (by summing many small chords along it), and fit again through the SAME points over
-        # these corrected theta values. The curve barely moves; only its parameter is corrected.
-        for _ in range(refits):
-            fine = _fine_grid(theta, per_segment=20)
-            arc = _chord_length(np.column_stack([sx(fine), sy(fine)]))
-            theta = np.interp(theta, fine, arc)
-            sx, sy = _fit_xy(theta, samples, end, end_tangents)
-
-        # Step 5: v_ref(theta) stays piecewise linear over the samples (see v_ref()).
-        return cls(sx, sy, theta, v_samples)
+        # Step 4: v_ref per sample, linear between the planner points (see v_ref()).
+        return cls(sx, sy, theta, np.interp(s_samples, s, v_ref))
 
     # --- Evaluation ------------------------------------------------------------------------
 

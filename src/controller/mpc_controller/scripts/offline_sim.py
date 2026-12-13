@@ -26,8 +26,7 @@ from mpc_controller import demo_paths  # noqa: E402
 
 def demo_path(name, v_ref):
     """Demo path (points only, like the dummy path topic) with a constant speed reference."""
-    points, segments = demo_paths.make(name)
-    return ArcLengthPath.from_points(points, v_ref=v_ref, segments=segments)
+    return ArcLengthPath.from_points(demo_paths.make(name), v_ref=v_ref)
 
 
 def run(path, mpc, F, x, steps):

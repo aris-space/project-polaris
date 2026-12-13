@@ -34,7 +34,7 @@ def run(mpc, F, x, steps):
 def test_line_converges_and_tracks_speed():
     """Start 1 m left of a straight line at rest: back on the path, at v_ref, heading along it."""
     mpc, F = make_mpc()
-    mpc.set_path(ArcLengthPath.from_points(*demo_paths.line()[:1], v_ref=0.4, segments="straight"))
+    mpc.set_path(ArcLengthPath.from_points(demo_paths.line(), v_ref=0.4))
     x, log = run(mpc, F, np.array([0.0, 1.0, 0.0, 0.0, 0.0, 0.0]), 60)   # 12 s
     assert abs(log[-1]["e_c"]) < 0.02
     assert abs(log[-1]["v_par"] - 0.4) < 0.02
@@ -44,7 +44,7 @@ def test_line_converges_and_tracks_speed():
 def test_transform_is_respected():
     """The same line moved by map -> odom: the vehicle follows the moved line in odom."""
     mpc, F = make_mpc()
-    mpc.set_path(ArcLengthPath.from_points(*demo_paths.line()[:1], v_ref=0.4, segments="straight"))
+    mpc.set_path(ArcLengthPath.from_points(demo_paths.line(), v_ref=0.4))
     alpha, offset = np.pi / 2, np.array([5.0, -2.0])     # line now runs along +y through x = 5
     mpc.set_transform(alpha, offset)
     x, log = run(mpc, F, np.array([4.0, -2.0, np.pi / 2, 0.0, 0.0, 0.0]), 50)
@@ -54,7 +54,7 @@ def test_transform_is_respected():
 
 def test_stops_at_the_end():
     mpc, F = make_mpc()
-    mpc.set_path(ArcLengthPath.from_points([[0.0, 0.0], [3.0, 0.0]], v_ref=0.4, segments="straight"))
+    mpc.set_path(ArcLengthPath.from_points([[0.0, 0.0], [3.0, 0.0]], v_ref=0.4))
     x, log = run(mpc, F, np.zeros(6), 120)
     assert log[-1]["theta0"] == pytest.approx(3.0, abs=0.1)
     assert np.hypot(x[3], x[4]) < 0.05
@@ -63,7 +63,7 @@ def test_stops_at_the_end():
 def test_weights_switch_terms_off():
     """With the speed term off and no progress term, nothing drives the vehicle forward."""
     mpc, F = make_mpc()
-    mpc.set_path(ArcLengthPath.from_points(*demo_paths.line()[:1], v_ref=0.4, segments="straight"))
+    mpc.set_path(ArcLengthPath.from_points(demo_paths.line(), v_ref=0.4))
     w = dict(mpc.weights)
     w["tol_speed"] = None
     mpc.set_weights(w)
@@ -80,7 +80,7 @@ def test_thruster_limits_follow_the_voltage():
     cfg = load_mpc_config(CONFIG / "mpc.yaml")
     F = make_rk4(build_dynamics(load_vehicle_params(CONFIG / "vehicle.yaml")), cfg["horizon"]["dt"])
     mpc = MPCC(F, cfg, allocation=act.B)
-    mpc.set_path(ArcLengthPath.from_points(*demo_paths.scurve()[:1], v_ref=0.4))
+    mpc.set_path(ArcLengthPath.from_points(demo_paths.scurve(), v_ref=0.4))
 
     # Without the tau_max box (mpc.yaml), which is tighter than these thrusters at any voltage.
     mpc.tau_max = np.full(3, 1e3)

@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from mpc_controller import demo_paths
 from mpc_controller.path import ArcLengthPath, CubicSpline1D
 
 
@@ -61,22 +62,31 @@ def _arc_points(radius, angle, spacing, clockwise=False):
 
 
 def test_passes_through_every_planner_point():
-    """Nothing is smoothed: every planner point, including sharp corners, lies on the path."""
-    pts = np.array([[0, 0], [5, 0], [5, 3], [1, 3]], dtype=float)
-    path = ArcLengthPath.from_points(pts, segments="straight")
+    """Nothing is smoothed: every planner point, unevenly spaced too, lies on the path."""
+    pts = demo_paths.lawnmower()
+    path = ArcLengthPath.from_points(pts)
     on_path = path.position(path.theta_samples)
     for p in pts:
         assert np.min(np.linalg.norm(on_path - p, axis=1)) < 1e-12
 
 
-def test_sharp_corner_stays_sharp():
+def test_theta_is_arc_length():
     """
-    A 90 deg corner without rounding: the length is the polyline length, and the corner shows up
-    as a large curvature (reported, not changed). Limiting curvature is the planner's job.
+    S-curve demo: 10 cm chords on arcs of R = 3 m, so its exact length is 20 chords of the lead-in
+    plus 90 arcs of 2 R asin(0.05 / R). The chord sum over the planner points alone (11.0 m) is
+    0.4 mm short; the measured length must be within a few micrometres.
     """
-    path = ArcLengthPath.from_points([[0, 0], [5, 0], [5, 4]], segments="straight")
-    assert path.length == pytest.approx(9.0, abs=5e-3)   # C2 overshoot of a few mm at the kink
-    assert path.max_abs_curvature > 20.0                    # > 1 / (5 cm)
+    R, c = 3.0, 0.1
+    exact = 20 * c + 90 * 2 * R * np.arcsin(c / (2 * R))
+    path = ArcLengthPath.from_points(demo_paths.scurve())
+    assert path.length == pytest.approx(exact, abs=1e-5)
+    assert path.unit_speed_error < 1e-4
+
+
+def test_samples_every_sample_step():
+    """Planner points 10 cm apart, sample_step 5 cm: exactly one sample between two points."""
+    path = ArcLengthPath.from_points(demo_paths.scurve(), sample_step=0.05)
+    assert len(path.theta_samples) == 2 * (len(demo_paths.scurve()) - 1) + 1
 
 
 def test_smooth_planner_arc_keeps_its_curvature():
@@ -111,18 +121,8 @@ def test_end_conditions_on_a_curved_end():
         ArcLengthPath.from_points(pts, end="clamped")              # tangents missing
 
 
-def test_straight_sampling_of_a_curve_spikes_the_curvature():
-    """Why segments="curve" exists: chords between points on an arc give spikes, not 1/R."""
-    pts = _arc_points(2.0, np.pi / 2, 0.2)
-    mid = np.linspace(1.0, np.pi - 1.0, 500)
-    k_straight = ArcLengthPath.from_points(pts, segments="straight").curvature(mid)
-    k_curve = ArcLengthPath.from_points(pts, segments="curve").curvature(mid)
-    assert k_straight.max() > 3.0                           # spikes at the planner points
-    assert np.allclose(k_curve, 0.5, rtol=0.02)
-
-
 def test_v_ref_follows_the_planner_points():
-    path = ArcLengthPath.from_points([[0, 0], [10, 0], [20, 0]], v_ref=[0.2, 0.4, 0.6], segments="straight")
+    path = ArcLengthPath.from_points([[0, 0], [10, 0], [20, 0]], v_ref=[0.2, 0.4, 0.6])
     assert path.v_ref(0.0) == pytest.approx(0.2)
     assert path.v_ref(10.0) == pytest.approx(0.4, abs=1e-3)
     assert path.v_ref(15.0) == pytest.approx(0.5, abs=1e-3)
@@ -159,16 +159,15 @@ def test_projection_off_the_path_in_a_curve():
 
 def test_window_keeps_the_own_lane():
     """
-    Lawnmower: lane 1 along +x at y = 0, lane 2 back along -x at y = 2. A vehicle at y = 1.2 is
-    spatially closer to lane 2, but on lane 1 (theta about 5) the window keeps it there.
+    Lawnmower demo: lane 1 along +x at y = 0, lane 2 back along -x at y = 3. A vehicle at y = 1.8
+    is spatially closer to lane 2, but on lane 1 (theta about 4) the window keeps it there.
     """
-    pts = [[0, 0], [10, 0], [10, 2], [0, 2]]
-    path = ArcLengthPath.from_points(pts, segments="straight")
-    p = np.array([5.0, 1.2])
-    theta_window = path.project(p, theta_prev=5.0)
+    path = ArcLengthPath.from_points(demo_paths.lawnmower())
+    p = np.array([4.0, 1.8])
+    theta_window = path.project(p, theta_prev=4.0)
     theta_global = path.project(p)                          # whole path: picks lane 2
     assert path.position(theta_window)[1] == pytest.approx(0.0, abs=1e-6)
-    assert path.position(theta_global)[1] == pytest.approx(2.0, abs=1e-6)
+    assert path.position(theta_global)[1] == pytest.approx(3.0, abs=1e-6)
 
 
 def test_transform_is_rigid():
@@ -191,4 +190,4 @@ def test_bad_input():
     with pytest.raises(ValueError):
         ArcLengthPath.from_points([[0, 0], [5, 0], [0, 0]])         # U-turn on one point
     with pytest.raises(ValueError):
-        ArcLengthPath.from_points([[0, 0], [5, 0]], segments="polygon")
+        ArcLengthPath.from_points([[0, 0], [5, 0]], end="parabolic")

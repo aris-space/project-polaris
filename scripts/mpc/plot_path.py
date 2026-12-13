@@ -15,7 +15,7 @@ Input: a CSV with columns x, y and optionally v (header line allowed, '#' commen
 or one of the built-in demo paths.
 
   python scripts/mpc/plot_path.py --demo lawnmower
-  python scripts/mpc/plot_path.py plan.csv --segments curve --out plan.png
+  python scripts/mpc/plot_path.py plan.csv --out plan.png
 """
 
 import argparse
@@ -31,16 +31,17 @@ import matplotlib.pyplot as plt
 # path.py lives in the mpc_controller package; import it straight from the source tree.
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "src", "controller", "mpc_controller"))
+from mpc_controller import demo_paths  # noqa: E402
 from mpc_controller.path import ArcLengthPath  # noqa: E402
 
 
 def demo_points(name):
-    """Built-in test inputs: (points (n, 2), v_ref (n,), segments)."""
+    """Built-in test inputs: (points (n, 2), v_ref (n,))."""
     if name == "arc":
         # Quarter circle R = 2 m, points every 0.2 m: kappa should be 0.5 1/m (minus the ends).
         s = np.arange(0.0, np.pi + 1e-9, 0.2)
         pts = np.column_stack([2 * np.sin(s / 2), 2 * (1 - np.cos(s / 2))])
-        return pts, np.full(len(pts), 0.5), "curve"
+        return pts, np.full(len(pts), 0.5)
     if name == "scurve":
         # Left arc then right arc (R = 3 m), points every 0.1 m: net heading change 0.
         s = np.arange(0.0, 6.0 + 1e-9, 0.1)
@@ -52,11 +53,12 @@ def demo_points(name):
             x += 0.1 * np.cos(phi)
             y += 0.1 * np.sin(phi)
             phi += 0.5 * k * 0.1
-        return np.array(pts), np.full(len(s), 0.4), "curve"
+        return np.array(pts), np.full(len(s), 0.4)
     if name == "lawnmower":
-        # Corner waypoints of straight lanes (sharp corners stay sharp, see the kappa spikes).
-        pts = np.array([[0, 0], [6, 0], [6, 2], [0, 2], [0, 4], [6, 4]], dtype=float)
-        return pts, np.array([0.5, 0.5, 0.3, 0.5, 0.3, 0.5]), "straight"
+        # Straight lanes joined by half circles (R = 1.5 m), slower in the turns.
+        pts = demo_paths.lawnmower()
+        turning = (pts[:, 0] > 8.0 + 1e-9) | (pts[:, 0] < -1e-9)
+        return pts, np.where(turning, 0.3, 0.5)
     raise ValueError(f"unknown demo {name!r}")
 
 
@@ -81,7 +83,6 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("csv", nargs="?", help="CSV with x, y[, v]")
     ap.add_argument("--demo", choices=["arc", "scurve", "lawnmower"])
-    ap.add_argument("--segments", choices=["curve", "straight"], help="default: curve (demo: its own)")
     ap.add_argument("--end", choices=["not-a-knot", "natural"], default="not-a-knot",
                     help="spline end condition (see path.py)")
     ap.add_argument("--sample-step", type=float, default=0.05, help="dense sample spacing [m]")
@@ -90,22 +91,19 @@ def main():
     args = ap.parse_args()
 
     if args.demo:
-        points, v_ref, segments = demo_points(args.demo)
+        points, v_ref = demo_points(args.demo)
     elif args.csv:
         points, v_ref = load_csv(args.csv)
-        segments = "curve"
     else:
         ap.error("give a CSV file or --demo")
-    segments = args.segments or segments
 
-    path = ArcLengthPath.from_points(points, v_ref=v_ref, segments=segments,
-                                    sample_step=args.sample_step, end=args.end)
+    path = ArcLengthPath.from_points(points, v_ref=v_ref, sample_step=args.sample_step, end=args.end)
 
     theta = np.linspace(0.0, path.length, max(200, int(path.length / 0.005)))
     p = path.position(theta)
     phi = np.unwrap(path.heading(theta))
 
-    print(f"points:              {len(points)} ({segments}, end condition {args.end})")
+    print(f"points:              {len(points)} (end condition {args.end})")
     print(f"length:              {path.length:.4f} m")
     print(f"unit-speed error:    {path.unit_speed_error:.2e}")
     print(f"max |kappa|:         {path.max_abs_curvature:.3f} 1/m")

@@ -114,7 +114,6 @@ class MpcNode(Node):
         self.declare_parameter("map_frame", "map")
         self.declare_parameter("odom_frame", "odom")
         self.declare_parameter("v_ref", 0.3)              # m/s, until the plan carries speeds
-        self.declare_parameter("segments", "curve")       # path.py: "curve" or "straight"
         self.declare_parameter("sample_step", 0.05)       # m, path.py dense sampling
         self.declare_parameter("odom_timeout", 0.5)       # s, older odometry -> no solve
         self.declare_parameter("thrusters_config", str(share / "thrusters.yaml"))
@@ -196,7 +195,6 @@ class MpcNode(Node):
             return
         try:
             path = ArcLengthPath.from_points(points, v_ref=self._param("v_ref"),
-                                             segments=self._param("segments"),
                                              sample_step=self._param("sample_step"))
             start = time.perf_counter()
             self.mpc.set_path(path)

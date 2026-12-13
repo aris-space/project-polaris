@@ -74,7 +74,7 @@ class DummyPathNode(Node):
             if shape == "csv":
                 points = load_csv(self._param("csv_file"))
             else:
-                points, _segments = demo_paths.make(shape)
+                points = demo_paths.make(shape)
                 points = demo_paths.place(points, self._param("start_x"), self._param("start_y"),
                                           self._param("start_yaw"))
         except (OSError, ValueError) as e:

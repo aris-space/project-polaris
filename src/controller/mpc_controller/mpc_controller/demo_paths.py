@@ -2,8 +2,8 @@
 Test paths as planner-like point lists (no speeds), until Noel's planner output exists. No ROS.
 
 Used by the offline sim (scripts/offline_sim.py) and the dummy path publisher (dummy_path_node).
-Each function returns (points (n, 2) in metres, segments) with the path starting at the origin
-along +x; segments is what path.ArcLengthPath.from_points should assume (see path.py, step 1).
+Each function returns points (n, 2) in metres, dense enough to describe the curve (what
+path.ArcLengthPath.from_points expects), with the path starting at the origin along +x.
 """
 
 import numpy as np
@@ -11,7 +11,7 @@ import numpy as np
 
 def line(length=20.0):
     """Straight line along +x."""
-    return np.array([[0.0, 0.0], [length, 0.0]]), "straight"
+    return np.array([[0.0, 0.0], [length, 0.0]])
 
 
 def scurve(radius=3.0, straight=2.0, angle=1.5, step=0.1):
@@ -22,7 +22,7 @@ def scurve(radius=3.0, straight=2.0, angle=1.5, step=0.1):
     phi = np.concatenate([[0.0], np.cumsum(k * step)])            # heading at each point
     mid = 0.5 * (phi[:-1] + phi[1:])                              # exact chord direction on an arc
     steps = np.column_stack([np.cos(mid), np.sin(mid)]) * step
-    return np.vstack([[0.0, 0.0], np.cumsum(steps, axis=0)]), "curve"
+    return np.vstack([[0.0, 0.0], np.cumsum(steps, axis=0)])
 
 
 def lawnmower(lane_length=8.0, spacing=3.0, lanes=3, step=0.2):
@@ -38,14 +38,14 @@ def lawnmower(lane_length=8.0, spacing=3.0, lanes=3, step=0.2):
             a = np.linspace(0.0, np.pi, n + 1)[1:-1]
             cx, sgn = (lane_length, 1.0) if lane % 2 == 0 else (0.0, -1.0)
             pts += [[cx + sgn * r * np.sin(t), y + r * (1.0 - np.cos(t))] for t in a]
-    return np.array(pts), "curve"
+    return np.array(pts)
 
 
 SHAPES = {"line": line, "scurve": scurve, "lawnmower": lawnmower}
 
 
 def make(shape):
-    """Points and segments of a named demo path."""
+    """Points of a named demo path."""
     if shape not in SHAPES:
         raise ValueError(f"unknown demo path {shape!r}, choose from {sorted(SHAPES)}")
     return SHAPES[shape]()
