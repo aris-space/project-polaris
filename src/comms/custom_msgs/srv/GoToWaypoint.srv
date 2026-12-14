@@ -1,0 +1,5 @@
+# mission_control: drive to one waypoint of the active mission and hold there (armed + GUIDED).
+int32 index   # 1-based waypoint number of /mission/active
+---
+bool success
+string message

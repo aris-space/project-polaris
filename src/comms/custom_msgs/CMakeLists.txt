@@ -24,7 +24,12 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/GnssHeading.msg"
   "msg/MissionWaypoint.msg"
   "msg/Mission.msg"
+  "msg/MissionCatalogEntry.msg"
+  "msg/MissionCatalog.msg"
+  "msg/WaypointTaskState.msg"
+  "msg/MissionProgress.msg"
   "srv/LoadMission.srv"
+  "srv/GoToWaypoint.srv"
   "srv/UploadMission.srv"
   DEPENDENCIES std_msgs builtin_interfaces geometry_msgs
 )

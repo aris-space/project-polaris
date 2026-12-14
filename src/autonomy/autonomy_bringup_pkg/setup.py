@@ -38,6 +38,7 @@ setup(
             'export_tracking_bag_csv     = autonomy_bringup_pkg.export_tracking_bag_csv:main',
             'go_to_waypoint              = autonomy_bringup_pkg.go_to_waypoint:main',
             'mission_manager             = autonomy_bringup_pkg.mission_manager:main',
+            'mission_control             = autonomy_bringup_pkg.mission_control:main',
             'nav2_activate               = autonomy_bringup_pkg.nav2_activate:main',
             'nav2_arm_watchdog           = autonomy_bringup_pkg.nav2_arm_watchdog:main',
             'nav2_deactivate             = autonomy_bringup_pkg.nav2_deactivate:main',

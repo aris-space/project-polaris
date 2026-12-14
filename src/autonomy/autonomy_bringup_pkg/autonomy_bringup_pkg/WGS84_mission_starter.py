@@ -19,6 +19,7 @@ Manual override (dry runs, replays): pass both ``--origin lat,lon,alt`` and
 from enum import Enum
 import argparse
 import math
+import signal
 import sys
 import time
 
@@ -49,6 +50,47 @@ class SendGoalResult(Enum):
     CANCELED = 2
     # The action ended as "succeeded", but Nav2 gave up on at least one waypoint.
     MISSED = 3
+    # Stopped by the operator (SIGUSR1, mission_control "Stop -> hold"): goal canceled, vehicle
+    # left armed + GUIDED so the mavlink-bridge watchdog holds position and depth.
+    STOPPED = 4
+
+
+class StopAndHold(Exception):
+    """Raised by the SIGUSR1 handler: cancel the goal, but do NOT switch to MANUAL / disarm."""
+
+
+def install_stop_and_hold() -> None:
+    """SIGUSR1 = "stop and hold" (mission_control); SIGINT stays "abort -> MANUAL + disarm"."""
+    def _handler(_signum, _frame):
+        raise StopAndHold()
+    signal.signal(signal.SIGUSR1, _handler)
+
+
+def cancel_goal_and_wait(executor, goal_handle, timeout_sec: float = 5.0) -> None:
+    """Cancel a FollowWaypoints goal and report how the cancel went."""
+    print('Canceling goal...')
+    cancel_future = goal_handle.cancel_goal_async()
+    try:
+        executor.spin_until_future_complete(cancel_future, timeout_sec=timeout_sec)
+    except Exception:
+        pass
+    if not cancel_future.done():
+        print('Cancel request timed out (Nav2 may be shutting down)')
+        return
+    cancel_response = cancel_future.result()
+    if cancel_response is None:
+        exc = cancel_future.exception()
+        if exc is not None:
+            print(f'Warning: exception while canceling goal: {exc!r}')
+        else:
+            print('Cancel finished without response (shutdown?)')
+    elif len(cancel_response.goals_canceling) == 0:
+        # Goal may have already ended (aborted/succeeded) before cancel arrived.
+        print('Warning: cancel response had no goals_canceling (goal already ended?)')
+    elif cancel_response.goals_canceling[0].goal_id != goal_handle.goal_id:
+        print('Warning: canceled goal with unexpected goal ID')
+    else:
+        print('Goal canceled')
 
 
 def missed_waypoint_indices(action_result) -> list:
@@ -250,30 +292,7 @@ def send_goal(executor, action_client, send_goal_msg, node, mode_pub, arm_pub,
             print('>>> Interrupted, setting Pixhawk mode to MANUAL <<<')
             publish_manual_and_spin(executor, node, mode_pub, spins=25)
 
-            print('Canceling goal...')
-            cancel_future = goal_handle.cancel_goal_async()
-            try:
-                executor.spin_until_future_complete(cancel_future, timeout_sec=5.0)
-            except Exception:
-                pass
-
-            if not cancel_future.done():
-                print('Cancel request timed out (Nav2 may be shutting down)')
-            else:
-                cancel_response = cancel_future.result()
-                if cancel_response is None:
-                    exc = cancel_future.exception()
-                    if exc is not None:
-                        print(f'Warning: exception while canceling goal: {exc!r}')
-                    else:
-                        print('Cancel finished without response (shutdown?)')
-                elif len(cancel_response.goals_canceling) == 0:
-                    # Goal may have already ended (aborted/succeeded) before cancel arrived.
-                    print('Warning: cancel response had no goals_canceling (goal already ended?)')
-                elif cancel_response.goals_canceling[0].goal_id != goal_handle.goal_id:
-                    print('Warning: canceled goal with unexpected goal ID')
-                else:
-                    print('Goal canceled')
+            cancel_goal_and_wait(executor, goal_handle)
 
             publish_manual_and_spin(executor, node, mode_pub, spins=15)
 
@@ -281,9 +300,17 @@ def send_goal(executor, action_client, send_goal_msg, node, mode_pub, arm_pub,
             publish_disarm_and_spin(executor, node, arm_pub, spins=30)
             return SendGoalResult.CANCELED
         raise
+    except StopAndHold:
+        if goal_handle is None:
+            raise
+        print('>>> Stop requested: canceling the goal, staying armed + GUIDED (holding) <<<')
+        if goal_handle.status in (GoalStatus.STATUS_ACCEPTED, GoalStatus.STATUS_EXECUTING):
+            cancel_goal_and_wait(executor, goal_handle)
+        return SendGoalResult.STOPPED
 
 
 def main() -> None:
+    install_stop_and_hold()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         '--origin',
@@ -419,10 +446,16 @@ def main() -> None:
             publish_manual_and_spin(executor, node, mode_pub, spins=15)
             publish_disarm_and_spin(executor, node, arm_pub, spins=20)
 
-        if mission_result == SendGoalResult.MISSED:
+        if mission_result == SendGoalResult.STOPPED:
+            print('>>> Mission stopped by the operator: HOLDING position (armed + GUIDED) <<<')
+        elif mission_result == SendGoalResult.MISSED:
             print('>>> Mission ended; NOT all waypoints were reached <<<')
         else:
             print('>>> Mission complete <<<')
+
+    except StopAndHold:
+        # Stop before the goal was accepted: nothing to cancel; leave the Pixhawk as it is.
+        print('>>> Stopped before the mission started (no goal sent) <<<')
 
     except KeyboardInterrupt:
         # Interrupt before goal accepted, or re-raised from send_goal - MANUAL then disarm.

@@ -64,6 +64,58 @@ as "succeeded" in that case.
   executor finds each waypoint by matching the Nav2 goal's map position (within
   `match_tolerance_m`), not by list index, so `go_to_waypoint --index N` gets
   waypoint N's action.
+- **Catalog.** `/mission_manager/catalog` (`custom_msgs/MissionCatalog`, latched) lists
+  every mission file on the vehicle, built-in (`missions/`) and uploaded, with its
+  waypoints. Invalid files are listed with their error. The catalog is rescanned at
+  start-up, after a load or upload, every 5 s, and on `/mission_manager/refresh`
+  (Trigger). The Mission Manager panel and start-up step 12 take their mission list from it.
+
+## Mission control (`mission_control`)
+
+`mission_control` runs, stops and reports missions for the Foxglove **Mission Manager**
+panel and start-up steps 11/12. Both use the same services, so a run started in one
+panel shows, and can be stopped, in the other. It runs the same scripts as the terminal
+commands above, as child processes. Their output goes to
+`~/.ros/log/mission_control/<mode>.log`.
+
+| Service | Type | Does |
+|---|---|---|
+| `/mission_control/activate_nav2` | Trigger | `nav2_activate` |
+| `/mission_control/run` | Trigger | `wgs84_mission_starter` (all waypoints) |
+| `/mission_control/go_to` | `custom_msgs/srv/GoToWaypoint` (`index`, 1-based) | `go_to_waypoint --index N`, then holds there |
+| `/mission_control/stop_hold` | Trigger | **Stop → hold**: cancel; stay armed + GUIDED, the bridge holds position and depth |
+| `/mission_control/abort` | Trigger | **Abort → MANUAL**: cancel, MANUAL + disarm |
+
+- **Refusals.** A start is refused while:
+  - a run is going, or any FollowWaypoints goal is active (also one started from a terminal);
+  - Nav2 is inactive;
+  - the mission waits for the GNSS datum;
+  - the waypoint number is out of range.
+- **Stop and Abort** first publish `/mission/abort_task` (`std_msgs/Empty`). This makes
+  the waypoint task executor end the current wait, ice hold or rise at once; otherwise
+  Nav2 would only cancel after the hold.
+  - **Stop** then sends the script SIGUSR1: it cancels the goal and exits without
+    touching the Pixhawk. Stopped mid-rise, the vehicle holds the depth it has reached.
+    A goal started elsewhere is canceled directly.
+  - **Abort** sends SIGINT (the scripts' Ctrl-C path: cancel, MANUAL, disarm). It also
+    publishes MANUAL + disarm itself, so it also ends the hold after a go-to.
+- **Progress.** `/mission/progress` (`custom_msgs/MissionProgress`, latched, 2 Hz) carries:
+  - state, current waypoint, reached / missed;
+  - the distance to the waypoint, and the executor's phase (from `/mission/task_state`)
+    with its timer;
+  - Nav2 and Pixhawk state, and the script output;
+  - one text line, e.g. "Going to waypoint 2 of 8 · 12.4 m", "Reached waypoint 3,
+    surfacing (rise cap 3.0 m)", "At waypoint 3: holding at the ice 12 / 20 s",
+    "Mission finished: 7/8 waypoints reached (missed: 3)".
+
+  The texts come from the pure `mission_progress.py` (tested in
+  `test/test_mission_progress.py`).
+
+```bash
+ros2 service call /mission_control/go_to custom_msgs/srv/GoToWaypoint "{index: 3}"
+ros2 service call /mission_control/stop_hold std_srvs/srv/Trigger
+ros2 topic echo /mission/progress --field text
+```
 
 ### Mission CSV
 

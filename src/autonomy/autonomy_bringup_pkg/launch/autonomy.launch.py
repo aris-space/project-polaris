@@ -134,6 +134,18 @@ def generate_launch_description():
         parameters=[{'mission_file': LaunchConfiguration('mission_file')}],
     )
 
+    # Starts / stops / reports mission runs for the Mission Manager panel and start-up step 12
+    # (autonomy_bringup_pkg/mission_control.py): ~/activate_nav2, ~/run, ~/go_to, ~/stop_hold,
+    # ~/abort; publishes /mission/progress.
+    mission_control = Node(
+        package='autonomy_bringup_pkg',
+        executable='mission_control',
+        name='mission_control',
+        output='screen',
+        respawn=respawn,
+        respawn_delay=respawn_delay,
+    )
+
     nav2_arm_watchdog = Node(
         package='autonomy_bringup_pkg',
         executable='nav2_arm_watchdog',
@@ -247,6 +259,7 @@ def generate_launch_description():
         bt_navigator,
         waypoint_follower,
         mission_manager,
+        mission_control,
         nav2_arm_watchdog,
         nav2_lifecycle_diagnostics,
         lifecycle_manager,

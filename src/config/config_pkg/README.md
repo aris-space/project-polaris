@@ -155,14 +155,18 @@ onto Foxglove).
   check. Button presses arrive on `/startup/command` (JSON).
 - A step whose prerequisites are not ready shows "waiting for …"; its buttons still run after a confirmation.
 - **Missions without restarts.** Step 1 picks the start-up mission (`mission_file`).
-  Step 12 has these buttons:
-  - **Load mission** sets the `mission_file` parameter of `/mission_manager`, which
-    switches live.
-  - **Run mission (all waypoints)** runs `wgs84_mission_starter`.
-  - **Go to waypoint N** runs `go_to_waypoint`.
-  - **Stop → MANUAL** stops both runs.
+  Steps 11 and 12 use the same backend as the **Mission Manager** panel
+  (`autonomy_bringup_pkg/mission_control`), so a run started in either panel shows and stops in both:
+  - **Activate Nav2** → `/mission_control/activate_nav2`.
+  - **Load mission** sets the `mission_file` parameter of `/mission_manager` (switches live). Its list is
+    every valid mission file on the vehicle (`/mission_manager/catalog`), default the loaded one.
+  - **Run mission (all waypoints)** → `/mission_control/run`.
+  - **Go to waypoint N** → `/mission_control/go_to` (N from 1 to the loaded mission's waypoint count).
+  - **Stop → hold** cancels the run and keeps the vehicle armed + GUIDED holding position.
+  - **Abort → MANUAL** cancels the run, switches to MANUAL and disarms.
 
-  The step shows the loaded mission's name and waypoint count. Missions sent from the
+  The step shows the loaded mission and the run's progress line from `/mission/progress` (e.g. "Going
+  to waypoint 2 of 8 · 12.4 m", "At waypoint 3: holding at the ice 12 / 20 s"). Missions sent from the
   Foxglove Mission Planner (**Send to vehicle**) become the loaded mission the same way.
   See `autonomy_bringup_pkg/README.md` → Missions.
 - `start_system.launch.py start_foxglove:=false` is what the panel starts, because the bridge already runs from the base.

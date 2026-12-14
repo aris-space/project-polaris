@@ -47,6 +47,8 @@ from autonomy_bringup_pkg.pixhawk_ready_wait import (
 )
 from autonomy_bringup_pkg.WGS84_mission_starter import (
     SendGoalResult,
+    StopAndHold,
+    install_stop_and_hold,
     parse_origin,
     publish_disarm_and_spin,
     publish_manual_and_spin,
@@ -74,6 +76,7 @@ def _load_waypoint_file(path: str) -> PoseStamped:
 
 
 def main() -> None:
+    install_stop_and_hold()  # SIGUSR1 = stop and hold (mission_control); SIGINT = abort -> MANUAL
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--index', type=int, default=None,
@@ -270,6 +273,8 @@ def main() -> None:
             print('>>> Goal failed; disarm + MANUAL <<<')
             publish_manual_and_spin(executor, node, mode_pub, spins=20)
             publish_disarm_and_spin(executor, node, arm_pub, spins=20)
+        elif result == SendGoalResult.STOPPED:
+            print('>>> Stopped by the operator: HOLDING where the vehicle is (armed + GUIDED) <<<')
         elif result == SendGoalResult.CANCELED and rclpy.ok():
             # send_goal already set MANUAL + disarm on pilot intervention.
             print('>>> Canceled (pilot intervention). <<<')
@@ -278,6 +283,9 @@ def main() -> None:
 
         print('>>> Done <<<')
 
+    except StopAndHold:
+        # Stop before the goal was accepted: nothing to cancel; leave the Pixhawk as it is.
+        print('>>> Stopped before the goal was sent <<<')
     except KeyboardInterrupt:
         if executor is not None and node is not None:
             if mode_pub is not None:

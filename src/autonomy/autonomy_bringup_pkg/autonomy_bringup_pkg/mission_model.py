@@ -358,3 +358,77 @@ def resolve_mission_path(path: str, search_dirs: Iterable[str | Path]) -> Path:
             if cand.is_file():
                 return cand
     raise MissionFormatError(f'mission file not found: {path}')
+
+
+# ---------------------------------------------------------------------------- catalog
+
+
+@dataclass
+class CatalogEntry:
+    """One mission file the vehicle could load (see custom_msgs/MissionCatalogEntry)."""
+
+    name: str
+    file: str
+    path: str
+    source: str  # 'builtin' or 'uploaded'
+    mission: Optional[MissionDef]  # None when the file does not parse
+    error: str = ''
+
+
+def scan_missions(dirs: Iterable[tuple]) -> list:
+    """
+    List the mission files in (directory, source) pairs, sorted by source then name.
+
+    Every *.csv is listed, a broken one with its error so the operator sees why it can't be
+    loaded. A *.json is listed only if it is a capture_waypoint file: the missions folder also
+    holds other JSON (e.g. default_mission_origin.json) that is not a mission.
+    The first directory wins when the same file name exists in several (like resolve_mission_path).
+    """
+    seen = set()
+    out = []
+    for d, source in dirs:
+        base = Path(os.path.expanduser(str(d)))
+        if not base.is_dir():
+            continue
+        for p in sorted(base.iterdir()):
+            ext = p.suffix.lower()
+            if not p.is_file() or ext not in ('.csv', '.json') or p.name in seen:
+                continue
+            if ext == '.json' and not _is_capture_file(p):
+                continue
+            try:
+                mission = read_mission_file(p)
+                err = ''
+            except MissionFormatError as exc:
+                if ext == '.json':
+                    continue
+                mission, err = None, str(exc)
+            seen.add(p.name)
+            out.append(CatalogEntry(name=p.stem, file=p.name, path=str(p), source=source,
+                                    mission=mission, error=err))
+    order = {'builtin': 0, 'uploaded': 1}
+    out.sort(key=lambda e: (order.get(e.source, 2), e.name.lower()))
+    return out
+
+
+def _is_capture_file(path: Path) -> bool:
+    """capture_waypoint JSON (has frame_id + map z), not e.g. default_mission_origin.json."""
+    try:
+        d = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    return isinstance(d, dict) and 'z' in d and 'frame_id' in d
+
+
+def catalog_signature(dirs: Iterable[tuple]) -> tuple:
+    """Cheap change detector: (path, mtime, size) of every candidate file."""
+    sig = []
+    for d, _ in dirs:
+        base = Path(os.path.expanduser(str(d)))
+        if not base.is_dir():
+            continue
+        for p in base.iterdir():
+            if p.is_file() and p.suffix.lower() in ('.csv', '.json'):
+                st = p.stat()
+                sig.append((str(p), st.st_mtime_ns, st.st_size))
+    return tuple(sorted(sig))

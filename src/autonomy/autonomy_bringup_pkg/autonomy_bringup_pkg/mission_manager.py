@@ -46,7 +46,7 @@ from typing import Optional
 import rclpy
 from action_msgs.msg import GoalStatus, GoalStatusArray
 from ament_index_python.packages import get_package_share_directory
-from custom_msgs.msg import Mission, MissionWaypoint
+from custom_msgs.msg import Mission, MissionCatalog, MissionCatalogEntry, MissionWaypoint
 from custom_msgs.srv import LoadMission, UploadMission
 from foxglove_msgs.msg import GeoJSON
 from geometry_msgs.msg import Point, Pose, PoseArray
@@ -57,6 +57,7 @@ from rclpy.parameter import Parameter
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import Float32MultiArray, MultiArrayDimension
+from std_srvs.srv import Trigger
 
 from autonomy_bringup_pkg.mission_model import (
     ACTION_NAMES,
@@ -66,12 +67,14 @@ from autonomy_bringup_pkg.mission_model import (
     Datum,
     MissionDef,
     MissionFormatError,
+    catalog_signature,
     datum_changed,
     datum_shift_m,
     parse_mission_csv,
     read_mission_file,
     resolve_mission_path,
     sanitize_name,
+    scan_missions,
     waypoints_to_enu,
     write_atomic,
 )
@@ -92,6 +95,22 @@ def _latched(depth: int = 1) -> QoSProfile:
         durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
         reliability=QoSReliabilityPolicy.RELIABLE,
     )
+
+
+def _waypoint_msgs(mission: MissionDef, enu) -> list:
+    """Build the MissionWaypoint messages; position only when transformed (enu: [(x, y, z)])."""
+    out = []
+    for i, wp in enumerate(mission.waypoints):
+        w = MissionWaypoint()
+        w.latitude, w.longitude = wp.lat, wp.lon
+        w.depth_m = wp.depth if wp.depth is not None else math.nan
+        if enu is not None:
+            w.position = Point(x=enu[i][0], y=enu[i][1], z=enu[i][2])
+        w.action = wp.action
+        w.hold_s = float(wp.hold_s)
+        w.rise_cap_m = float(wp.rise_cap_m)
+        out.append(w)
+    return out
 
 
 class MissionManager(Node):
@@ -139,6 +158,13 @@ class MissionManager(Node):
 
         self.create_service(LoadMission, '~/load', self._srv_load, callback_group=cb)
         self.create_service(UploadMission, '~/upload', self._srv_upload, callback_group=cb)
+
+        # Catalog of every mission file (with waypoints), so UIs can list and preview them.
+        self._pub_catalog = self.create_publisher(MissionCatalog, '~/catalog', _latched())
+        self._catalog_sig: tuple = ()
+        self.create_service(Trigger, '~/refresh', self._srv_refresh, callback_group=cb)
+        self.create_timer(5.0, self._poll_catalog, callback_group=cb)
+        self._publish_catalog()
 
         # Initial mission (from the launch file). A bad file is logged; the node keeps
         # running so a good
@@ -246,9 +272,41 @@ class MissionManager(Node):
                 res.success, res.message = False, f'cannot write {path}: {exc.strerror or exc}'
             else:
                 self._activate(mission)
+                self._publish_catalog()
                 res.success, res.mission_id, res.path = True, self._mission_id, str(path)
                 res.message = f'uploaded and loaded {name} ({len(mission.waypoints)} waypoints)'
         self._log(res.success, f'upload: {res.message}')
+        return res
+
+    # ------------------------------------------------------------------ catalog
+
+    def _catalog_dirs(self) -> list:
+        return [(self._missions_dir, 'builtin'), (self._upload_dir, 'uploaded')]
+
+    def _publish_catalog(self) -> int:
+        dirs = self._catalog_dirs()
+        self._catalog_sig = catalog_signature(dirs)
+        msg = MissionCatalog()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        for e in scan_missions(dirs):
+            entry = MissionCatalogEntry(
+                name=e.name, file=e.file, path=e.path, source=e.source,
+                valid=e.mission is not None, error=e.error,
+            )
+            if e.mission is not None:
+                entry.waypoints = _waypoint_msgs(e.mission, None)
+            msg.entries.append(entry)
+        self._pub_catalog.publish(msg)
+        return len(msg.entries)
+
+    def _poll_catalog(self) -> None:
+        if catalog_signature(self._catalog_dirs()) != self._catalog_sig:
+            n = self._publish_catalog()
+            self.get_logger().info(f'mission files changed: catalog has {n} missions')
+
+    def _srv_refresh(self, _req: Trigger.Request, res: Trigger.Response) -> Trigger.Response:
+        n = self._publish_catalog()
+        res.success, res.message = True, f'{n} missions'
         return res
 
     # ------------------------------------------------------------------ inputs
@@ -297,16 +355,7 @@ class MissionManager(Node):
         msg.source = mission.source
         msg.transformed = enu is not None
         msg.datum_lat, msg.datum_lon, msg.datum_alt = self._datum or (math.nan, math.nan, math.nan)
-        for i, wp in enumerate(mission.waypoints):
-            w = MissionWaypoint()
-            w.latitude, w.longitude = wp.lat, wp.lon
-            w.depth_m = wp.depth if wp.depth is not None else math.nan
-            if enu is not None:
-                w.position = Point(x=enu[i][0], y=enu[i][1], z=enu[i][2])
-            w.action = wp.action
-            w.hold_s = float(wp.hold_s)
-            w.rise_cap_m = float(wp.rise_cap_m)
-            msg.waypoints.append(w)
+        msg.waypoints = _waypoint_msgs(mission, enu)
         self._pub_active.publish(msg)
 
         self._pub_geojson.publish(
