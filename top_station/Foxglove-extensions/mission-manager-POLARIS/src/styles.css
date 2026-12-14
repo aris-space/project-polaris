@@ -1,0 +1,413 @@
+/* Mission Manager (POLARIS) — panel styles. Scoped under .mm-root. */
+
+.mm-root {
+  --mm-bg: #0f1115;
+  --mm-card: #181a21;
+  --mm-border: rgba(255, 255, 255, 0.09);
+  --mm-fg: #e8eaf0;
+  --mm-muted: #9aa0ad;
+  --mm-hover: rgba(255, 255, 255, 0.07);
+  --mm-primary: #3b82f6;
+  --mm-ok: #34d399;
+  --mm-hold: #f59e0b;
+  --mm-bad: #ff5c5c;
+  --mm-run: #22d3ee;
+  --mm-surface: #38bdf8;
+
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-family:
+    Inter,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+  font-size: 12px;
+  color: var(--mm-fg);
+  background: var(--mm-bg);
+}
+
+.mm-root[data-theme="light"] {
+  --mm-bg: #eef1f5;
+  --mm-card: #ffffff;
+  --mm-border: rgba(15, 23, 42, 0.12);
+  --mm-fg: #1b1f2a;
+  --mm-muted: #5f6675;
+  --mm-hover: rgba(15, 23, 42, 0.06);
+  --mm-ok: #059669;
+  --mm-hold: #b45309;
+  --mm-bad: #dc2626;
+  --mm-run: #0891b2;
+}
+
+.mm-root *,
+.mm-root *::before,
+.mm-root *::after {
+  box-sizing: border-box;
+}
+
+.mm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mm-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.mm-chips {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.mm-chip {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--mm-border);
+  color: var(--mm-muted);
+  white-space: nowrap;
+}
+.mm-chip--ok {
+  color: var(--mm-ok);
+  border-color: color-mix(in srgb, var(--mm-ok) 45%, transparent);
+}
+.mm-chip--bad {
+  color: var(--mm-bad);
+  border-color: color-mix(in srgb, var(--mm-bad) 45%, transparent);
+}
+
+.mm-banner {
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--mm-hold) 15%, transparent);
+  color: var(--mm-hold);
+}
+
+.mm-card {
+  background: var(--mm-card);
+  border: 1px solid var(--mm-border);
+  border-radius: 8px;
+  padding: 10px;
+}
+.mm-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.mm-h {
+  font-weight: 600;
+  font-size: 13px;
+}
+.mm-sub {
+  color: var(--mm-muted);
+}
+.mm-empty {
+  color: var(--mm-muted);
+  padding: 6px 0;
+}
+.mm-error {
+  color: var(--mm-bad);
+  padding: 4px 0 4px 22px;
+  white-space: pre-wrap;
+}
+
+/* progress card: the coloured left edge tells the state at a glance */
+.mm-progress {
+  border-left: 4px solid var(--mm-muted);
+}
+.mm-tone--run {
+  border-left-color: var(--mm-run);
+}
+.mm-tone--hold {
+  border-left-color: var(--mm-hold);
+}
+.mm-tone--ok {
+  border-left-color: var(--mm-ok);
+}
+.mm-tone--bad {
+  border-left-color: var(--mm-bad);
+}
+.mm-progress-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.mm-state {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mm-muted);
+}
+.mm-tone--run .mm-state {
+  color: var(--mm-run);
+}
+.mm-tone--hold .mm-state {
+  color: var(--mm-hold);
+}
+.mm-tone--ok .mm-state {
+  color: var(--mm-ok);
+}
+.mm-tone--bad .mm-state {
+  color: var(--mm-bad);
+}
+.mm-count {
+  color: var(--mm-muted);
+}
+.mm-text {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 6px 0 8px;
+  line-height: 1.3;
+}
+.mm-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--mm-hover);
+  overflow: hidden;
+  margin-bottom: 6px;
+}
+.mm-bar-fill {
+  height: 100%;
+  background: var(--mm-ok);
+  transition: width 0.4s ease;
+}
+.mm-bar--phase .mm-bar-fill {
+  background: var(--mm-surface);
+}
+.mm-controls {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.mm-reply {
+  margin-top: 8px;
+  color: var(--mm-muted);
+}
+.mm-reply--ok {
+  color: var(--mm-ok);
+}
+.mm-reply--bad {
+  color: var(--mm-bad);
+}
+.mm-log {
+  margin-top: 6px;
+}
+.mm-log pre {
+  margin: 4px 0 0;
+  padding: 6px;
+  max-height: 180px;
+  overflow: auto;
+  background: var(--mm-bg);
+  border-radius: 4px;
+  font-size: 11px;
+  white-space: pre-wrap;
+}
+.mm-link {
+  background: none;
+  border: none;
+  color: var(--mm-muted);
+  cursor: pointer;
+  padding: 0;
+  font: inherit;
+}
+
+/* buttons */
+.mm-btn {
+  font: inherit;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--mm-border);
+  background: var(--mm-hover);
+  color: var(--mm-fg);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mm-btn:hover:not(:disabled) {
+  filter: brightness(1.15);
+}
+.mm-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.mm-btn--small {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+.mm-btn--ghost {
+  background: transparent;
+}
+.mm-btn--primary {
+  background: var(--mm-primary);
+  border-color: var(--mm-primary);
+  color: #fff;
+}
+.mm-btn--hold {
+  background: color-mix(in srgb, var(--mm-hold) 22%, transparent);
+  border-color: var(--mm-hold);
+}
+.mm-btn--danger {
+  background: var(--mm-bad);
+  border-color: var(--mm-bad);
+  color: #fff;
+}
+
+/* waypoint table */
+.mm-wps {
+  width: 100%;
+  border-collapse: collapse;
+}
+.mm-wps th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--mm-muted);
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--mm-border);
+}
+.mm-wps td {
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--mm-border);
+}
+.mm-num {
+  font-variant-numeric: tabular-nums;
+}
+.mm-pos {
+  font-variant-numeric: tabular-nums;
+  color: var(--mm-muted);
+  white-space: nowrap;
+}
+.mm-act {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--mm-hover);
+  white-space: nowrap;
+}
+.mm-act--wait {
+  color: var(--mm-hold);
+}
+.mm-act--surface {
+  color: var(--mm-surface);
+}
+.mm-wp--current {
+  background: color-mix(in srgb, var(--mm-run) 14%, transparent);
+}
+.mm-wp--current .mm-status {
+  color: var(--mm-run);
+  font-weight: 600;
+}
+.mm-wp--done .mm-status {
+  color: var(--mm-ok);
+}
+.mm-wp--missed .mm-status {
+  color: var(--mm-bad);
+}
+.mm-status {
+  white-space: nowrap;
+}
+
+/* mission list */
+.mm-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.mm-item {
+  border-bottom: 1px solid var(--mm-border);
+}
+.mm-item:last-child {
+  border-bottom: none;
+}
+.mm-item--active {
+  background: color-mix(in srgb, var(--mm-primary) 10%, transparent);
+}
+.mm-item-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+}
+.mm-expand {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 5px 0;
+  cursor: pointer;
+}
+.mm-chev {
+  width: 12px;
+  color: var(--mm-muted);
+}
+.mm-name {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mm-item--bad .mm-name {
+  color: var(--mm-bad);
+}
+.mm-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--mm-border);
+  color: var(--mm-muted);
+  white-space: nowrap;
+}
+.mm-badge--uploaded {
+  color: var(--mm-surface);
+}
+.mm-badge--loaded {
+  color: var(--mm-primary);
+  border-color: var(--mm-primary);
+}
+.mm-item .mm-wps {
+  margin: 2px 0 8px 18px;
+  width: calc(100% - 18px);
+}
+
+/* confirmation dialog */
+.mm-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10;
+}
+.mm-modal-box {
+  background: var(--mm-card);
+  border: 1px solid var(--mm-border);
+  border-radius: 10px;
+  padding: 16px;
+  max-width: 380px;
+  margin: 12px;
+}
+.mm-modal-box p {
+  line-height: 1.4;
+}
+.mm-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
