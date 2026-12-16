@@ -48,12 +48,16 @@ from action_msgs.msg import GoalStatus, GoalStatusArray
 from ament_index_python.packages import get_package_share_directory
 from custom_msgs.msg import Mission, MissionCatalog, MissionCatalogEntry, MissionWaypoint
 from custom_msgs.srv import LoadMission, UploadMission
-from foxglove_msgs.msg import GeoJSON
 from geometry_msgs.msg import Point, Pose, PoseArray
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.node import Node
 from rclpy.parameter import Parameter
+
+try:  # not in the :sim image; there the mission runs, only the Foxglove map layer is missing
+    from foxglove_msgs.msg import GeoJSON
+except ImportError:  # pragma: no cover
+    GeoJSON = None
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import Float32MultiArray, MultiArrayDimension
@@ -134,7 +138,11 @@ class MissionManager(Node):
 
         cb = MutuallyExclusiveCallbackGroup()  # all callbacks serialised: no races on the mission
         self._pub_active = self.create_publisher(Mission, '/mission/active', _latched())
-        self._pub_geojson = self.create_publisher(GeoJSON, '/mission_waypoints', _latched())
+        self._pub_geojson = (
+            self.create_publisher(GeoJSON, '/mission_waypoints', _latched())
+            if GeoJSON is not None
+            else None
+        )
         self._pub_enu = self.create_publisher(PoseArray, '/mission_waypoints_enu', _latched())
         self._pub_meta = self.create_publisher(
             Float32MultiArray, '/mission_waypoints_meta', _latched()
@@ -358,29 +366,30 @@ class MissionManager(Node):
         msg.waypoints = _waypoint_msgs(mission, enu)
         self._pub_active.publish(msg)
 
-        self._pub_geojson.publish(
-            GeoJSON(
-                geojson=json.dumps(
-                    {
-                        'type': 'FeatureCollection',
-                        'properties': {'name': mission.name, 'id': self._mission_id},
-                        'features': [
-                            {
-                                'type': 'Feature',
-                                'geometry': {'type': 'Point', 'coordinates': [wp.lon, wp.lat]},
-                                'properties': {
-                                    'id': i,
-                                    'name': f'{mission.name} #{i + 1}',
-                                    'action': ACTION_NAMES[wp.action],
-                                    'depth_m': wp.depth,
-                                },
-                            }
-                            for i, wp in enumerate(mission.waypoints)
-                        ],
-                    }
+        if self._pub_geojson is not None:
+            self._pub_geojson.publish(
+                GeoJSON(
+                    geojson=json.dumps(
+                        {
+                            'type': 'FeatureCollection',
+                            'properties': {'name': mission.name, 'id': self._mission_id},
+                            'features': [
+                                {
+                                    'type': 'Feature',
+                                    'geometry': {'type': 'Point', 'coordinates': [wp.lon, wp.lat]},
+                                    'properties': {
+                                        'id': i,
+                                        'name': f'{mission.name} #{i + 1}',
+                                        'action': ACTION_NAMES[wp.action],
+                                        'depth_m': wp.depth,
+                                    },
+                                }
+                                for i, wp in enumerate(mission.waypoints)
+                            ],
+                        }
+                    )
                 )
             )
-        )
 
         if enu is not None:
             # Legacy, index-aligned with each other (same as the old mission_waypoint_loader).
