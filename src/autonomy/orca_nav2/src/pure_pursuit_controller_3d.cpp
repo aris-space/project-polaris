@@ -123,6 +123,13 @@ namespace orca_nav2
     bool diving_{false};         // gate engaged: dive in place, no surge
     bool dive_done_{false};      // released for this goal: never re-engage mid-leg
     bool dived_{false};          // a dive happened this goal: hold the leg depth, not the slope
+    bool dive_first_turn_in_place_{false};  // false: pure heave while diving (no yaw)
+
+    // Roll-friendly tracking: one DOF group at a time where possible.
+    double align_before_surge_rad_{0.0};  // leg start: turn in place below this before surge (0 off)
+    double max_yaw_rate_tracking_{0.0};   // yaw-rate cap while surging; slows down instead (0 off)
+    bool aligned_{false};                 // leg-start alignment done for this goal
+    bool aligning_{false};
     rclcpp::Time dive_start_;
     geometry_msgs::msg::Point dive_goal_{};  // goal the dive state belongs to
 
@@ -591,6 +598,14 @@ namespace orca_nav2
             x_limiter_.decelerate(linear_vel, xy_dist_L2_norm);
 
             angular_vel = linear_vel * curvature;
+
+            // Yaw-rate cap: keep the curve, slow down instead of turning harder.
+            if (max_yaw_rate_tracking_ > 0.0 && std::fabs(angular_vel) > max_yaw_rate_tracking_) {
+              linear_vel = std::max(max_yaw_rate_tracking_ / std::fabs(curvature),
+                                    regulated_linear_scaling_min_speed_);
+              angular_vel = std::clamp(linear_vel * curvature,
+                                       -max_yaw_rate_tracking_, max_yaw_rate_tracking_);
+            }
           }
         }
         // else: within XY tolerance, not yet in stateful goal-heading mode → hold still
@@ -607,7 +622,9 @@ namespace orca_nav2
       // vehicle doesn't advance), turning in place toward the path meanwhile.
       if (diveFirstActive(dz_e)) {
         double lin = 0.0, ang = 0.0;
-        if (std::fabs(angle_to_curv) > rotate_to_heading_release_angle_) {
+        if (dive_first_turn_in_place_ &&
+          std::fabs(angle_to_curv) > rotate_to_heading_release_angle_)
+        {
           rotateToHeading(lin, ang, angle_to_curv);
         }
         cmd_vel.linear.x = 0.0;
@@ -615,6 +632,30 @@ namespace orca_nav2
         cmd_vel.linear.z = -z_vel_;
         z_limiter_.decelerate(cmd_vel.linear.z, dz_e);
         prev_vel_.linear.x = 0.0;  // surge ramps up from 0 once the gate releases
+      } else if (align_before_surge_rad_ > 0.0 && !aligned_ && xy_dist_L2_norm > goal_tolerance_) {
+        // ── Align before surge: at the start of a leg (after any dive), turn in place to
+        // the path before driving, instead of turning while surging.
+        if (std::fabs(angle_to_curv) > align_before_surge_rad_) {
+          double lin = 0.0, ang = 0.0;
+          // Let the dive's heave ramp out first: no heave and yaw at the same time.
+          if (std::fabs(prev_vel_.linear.z) < 0.01) {
+            rotateToHeading(lin, ang, angle_to_curv);
+          }
+          cmd_vel.linear.x = 0.0;
+          cmd_vel.angular.z = ang;
+          prev_vel_.linear.x = 0.0;
+          if (!aligning_) {
+            RCLCPP_INFO(logger_, "Align before surge: %.0f deg to the path, turning in place",
+              angle_to_curv * 180.0 / M_PI);
+          }
+          aligning_ = true;
+        } else {
+          if (aligning_) {
+            prev_vel_.angular.z = 0.0;  // like the rotate->track handoff: no carried-over yaw
+          }
+          aligned_ = true;
+          aligning_ = false;
+        }
       }
 
       return cmd_vel;
@@ -709,6 +750,9 @@ namespace orca_nav2
       PARAMETER(parent, name, dive_first_enter_m, 0.4)
       PARAMETER(parent, name, dive_first_release_m, 0.2)
       PARAMETER(parent, name, dive_first_timeout_s, 60.0)
+      PARAMETER(parent, name, dive_first_turn_in_place, false)
+      PARAMETER(parent, name, align_before_surge_rad, 0.0)
+      PARAMETER(parent, name, max_yaw_rate_tracking, 0.0)
 
       clock_ = parent->get_clock();
 
@@ -903,6 +947,8 @@ namespace orca_nav2
           diving_ = false;
           dive_done_ = false;
           dived_ = false;
+          aligned_ = false;
+          aligning_ = false;
         }
       }
       has_reached_xy_tolerance_ = false;

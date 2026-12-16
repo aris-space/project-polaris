@@ -187,8 +187,18 @@ controller_server:
       # like before). Once released it stays off until the next goal. Ascents are not gated.
       dive_first: true
       dive_first_enter_m: 0.4
-      dive_first_release_m: 0.2
+      dive_first_release_m: 0.17   # just above goal_tolerance: no depth correction left for the go phase
       dive_first_timeout_s: 60.0
+      # false: pure heave while diving (no yaw). In the Polaris frame heave and roll share the
+      # vertical thrusters and yaw shares the lateral ones; together they roll the hull.
+      dive_first_turn_in_place: false
+
+      # Roll-friendly tracking: one thing at a time. Leg start (after any dive): turn in place
+      # until the path is within align_before_surge_rad, then surge (0 = off).
+      align_before_surge_rad: 0.35
+      # Yaw-rate cap while surging; above it the speed drops instead, so the curve is still
+      # followed (0 = off). Tuned from the sim roll measurement.
+      max_yaw_rate_tracking: 0.0
 
     SharpTurn:
       plugin: "orca_nav2/SharpTurnController3D"
