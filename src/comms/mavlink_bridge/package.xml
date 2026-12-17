@@ -22,6 +22,7 @@
   <depend>geometry_msgs</depend>
   <depend>ublox_ubx_msgs</depend>
   <exec_depend>config_pkg</exec_depend>
+  <exec_depend>ekf_localization_pkg</exec_depend>
   
 
   <export>

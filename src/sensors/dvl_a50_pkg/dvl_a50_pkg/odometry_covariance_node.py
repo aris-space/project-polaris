@@ -36,8 +36,13 @@ change). Needed because a single 4-beam glitch (1.95 m/s, FOM variance 3.5e-4, J
 (PR #29); this keeps glitch rejection independent of EKF tuning. Defaults from 26 bags (2026-06 + 2026-10, 144k 4-beam samples
 incl. lake waves 2026-10-22): real |v| max 0.71 m/s (p99.9 0.56), consecutive |dv|
 p99.9 0.20 / max 0.81 m/s (max 0.74 at dt<0.25 s); all 5 known 4-beam glitches
-have |v| >= 1.71 and |dv| >= 1.66 m/s. With the defaults: 0 real samples rejected,
-all glitches rejected by either check alone.
+have |v| >= 1.71 and |dv| >= 1.66 m/s. With the original cap (max_speed 1.2, then 0.9):
+0 real samples rejected, all glitches rejected by either check alone.
+
+max_speed is 3.0 since 2026-12-17 (0.9 also dropped correct samples above 0.9 m/s), so the
+known glitches are stopped by the jump check only. It does not stop a glitch that is the first
+sample after the node starts, or 5 consistent ones in a row. If DVL filtering fails, set
+max_speed back to 1.2: see "If DVL filtering fails" in docs/LOCALISATION_GLITCH_FIX.md.
 
 When bottom lock is lost or velocity topic is stale: linear variances set to
 no_lock_variance (large m²/s²) so the EKF effectively ignores the update.
@@ -55,7 +60,7 @@ Parameters:
     lock_variance_vz_floor (double): max(raw vz variance, floor); set 0 to disable
     angular_covariance (double): Angular rate variance (unused by DVL)
     velocity_stale_timeout_sec (double): lock flag timeout [s] (default: 0.5)
-    max_speed          (double): |v| cap [m/s]; above -> no-lock (default 0.9; <=0 off)
+    max_speed          (double): |v| cap [m/s]; above -> no-lock (default 3.0; <=0 off)
     max_velocity_jump  (double): jump threshold at dt=0 [m/s] (default 0.5; <=0 off)
     max_acceleration   (double): threshold growth per second since last accepted
                                  sample [m/s^2] (default 2.0)
@@ -117,7 +122,7 @@ class OdometryCovarianceNode(Node):
         self.declare_parameter("min_good_beams", 4)
         # Plausibility gate on 4-beam samples (defaults derived from 26 bags, see the
         # module docstring and velocity_jump_gate.py).
-        self.declare_parameter("max_speed", 0.9)
+        self.declare_parameter("max_speed", 3.0)
         self.declare_parameter("max_velocity_jump", 0.5)
         self.declare_parameter("max_acceleration", 2.0)
         self.declare_parameter("max_velocity_jump_limit", 1.0)

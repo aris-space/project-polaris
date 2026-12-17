@@ -1,0 +1,16 @@
+# Upload a mission CSV and make it active (autonomy_bringup_pkg/mission_manager, /mission_manager/upload).
+# Used by the Foxglove Mission Planner panel. The CSV is validated, written to the vehicle's upload folder
+# (<upload_dir>/<name>.csv, replacing a file of the same name) and loaded. On any error nothing is written
+# and the current mission stays active. Refused while a mission runs.
+
+# Mission name; letters, digits, '-' and '_' are kept, everything else becomes '_'.
+string name
+# File content: header lat,lon plus depth and/or alt, optional action / hold_s / delta_z_m (see
+# autonomy_bringup_pkg/README.md).
+string csv
+---
+bool success
+string message
+string mission_id
+# Where the file was written on the vehicle.
+string path

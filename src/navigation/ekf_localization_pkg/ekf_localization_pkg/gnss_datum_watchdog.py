@@ -21,6 +21,12 @@ from std_msgs.msg import String
 from pyproj import Transformer
 
 from ekf_localization_pkg.global_ekf_to_navsatfix import _utm_epsg
+from ekf_localization_pkg.speed_gate import (
+    DEFAULT_MAX_SPEED_MPS,
+    DEFAULT_RECOVER_AFTER_S,
+    DEFAULT_TRIP_AFTER_S,
+    SpeedGate,
+)
 
 _DEG2RAD = math.pi / 180.0
 _EARTH_R_M = 6_371_000.0
@@ -90,7 +96,7 @@ class GnssDatumWatchdog(Node):
     way shifts the whole mission by up to that accuracy.
 
     At lock it publishes, latched (TRANSIENT_LOCAL):
-      /gnss_datum    the locked fix = map-frame origin (mission_waypoint_loader)
+      /gnss_datum    the locked fix = map-frame origin (mission_manager)
       /odom_origin   lat/lon/alt of odom-frame (0, 0, 0) = datum minus the local
                      EKF position at lock (ros2_receiver -> Pixhawk
                      GPS_GLOBAL_ORIGIN, since ArduSub is fed odom-frame poses).
@@ -168,6 +174,11 @@ class GnssDatumWatchdog(Node):
         self.declare_parameter("ubx_pending_timeout_s", 0.3)
         self.declare_parameter("imu_topic", "/imu/data_corrected")
         self.declare_parameter("odom_topic", "/odometry/filtered/local")
+        # Local-EKF speed plausibility (speed_gate.py): no datum lock and no dead reckoning on an
+        # implausible local EKF. <= 0 disables it.
+        self.declare_parameter("local_max_speed_mps", DEFAULT_MAX_SPEED_MPS)
+        self.declare_parameter("local_speed_trip_after_s", DEFAULT_TRIP_AFTER_S)
+        self.declare_parameter("local_speed_recover_after_s", DEFAULT_RECOVER_AFTER_S)
         self.declare_parameter("navsat_params_file", "")
         self.declare_parameter("global_ekf_params_file", "")
         self.declare_parameter("use_global_ekf", True)
@@ -275,6 +286,15 @@ class GnssDatumWatchdog(Node):
         self._local_anchor_yaw: float = 0.0
         self._local_anchor_valid: bool = False
 
+        self._speed_gate = SpeedGate(
+            float(self.get_parameter("local_max_speed_mps").value),
+            float(self.get_parameter("local_speed_trip_after_s").value),
+            float(self.get_parameter("local_speed_recover_after_s").value),
+        )
+        self._trips_at_lock = 0
+        # Last fix forwarded after the lock: (stamp_s, lat, lon, horizontal variance m^2)
+        self._last_valid_fix = None
+
         self._latest_fix: NavSatFix | None = None
         self._latest_h_acc_m: float | None = None
         self._launched = False
@@ -310,7 +330,7 @@ class GnssDatumWatchdog(Node):
         # One-shot latched publication of the locked datum. Published exactly
         # once inside _spawn_navsat_and_global (same instant the watchdog
         # spawns navsat_transform and map->odom goes live). Downstream
-        # consumers (mission_waypoint_loader) subscribe with TRANSIENT_LOCAL
+        # consumers (mission_manager) subscribe with TRANSIENT_LOCAL
         # and receive the latched message even if they connect minutes later
         # — so the mission CSV's ENU origin is byte-for-byte the same fix
         # that anchored the EKF datum.
@@ -489,7 +509,8 @@ class GnssDatumWatchdog(Node):
         lat0 = math.radians(self._datum_lat)
         e = math.radians(msg.longitude - self._datum_lon) * 6371000.0 * math.cos(lat0)
         n = math.radians(msg.latitude - self._datum_lat) * 6371000.0
-        odom = self._latest_local_odom
+        # A tripped speed gate = worthless dead reckoning: compare with the previous fix only.
+        odom = None if self._speed_gate.tripped else self._latest_local_odom
         ox = odom.pose.pose.position.x if odom is not None else None
         oy = odom.pose.pose.position.y if odom is not None else None
         prev = self._jump_prev
@@ -522,6 +543,15 @@ class GnssDatumWatchdog(Node):
         # Reject coordinates within ~11 km of null island.
         fix = self._latest_fix
         if abs(fix.latitude) < 0.1 and abs(fix.longitude) < 0.1:
+            return
+
+        # The datum is anchored to the local-EKF position, so the local EKF must be plausible.
+        # (No local odometry at all: handled in _spawn_navsat_and_global, as before.)
+        if self._latest_local_odom is not None and not self._speed_gate.healthy:
+            self.get_logger().warn(
+                f"Datum lock waits: {self._speed_gate.reason}",
+                throttle_duration_sec=5.0,
+            )
             return
 
         # h_acc gate, widened to h_acc_fallback_max_m after the timeout.
@@ -636,6 +666,10 @@ class GnssDatumWatchdog(Node):
             throttle_duration_sec=10.0,
         )
         self._n_gps_validated += 1
+        self._last_valid_fix = (
+            self._stamp_s(msg.header), msg.latitude, msg.longitude,
+            float(msg.position_covariance[0]),
+        )
         self._validated_pub.publish(msg)
 
     def _process_pending(self) -> None:
@@ -657,6 +691,15 @@ class GnssDatumWatchdog(Node):
 
     def _on_local_odom(self, msg: Odometry) -> None:
         self._latest_local_odom = msg
+        v = msg.twist.twist.linear
+        was_tripped = self._speed_gate.tripped
+        self._speed_gate.update((v.x, v.y, v.z), self._stamp_s(msg.header))
+        if self._speed_gate.tripped and not was_tripped:
+            self.get_logger().error(
+                f"{self._speed_gate.reason}: not used for the datum or for dead reckoning"
+            )
+        elif was_tripped and not self._speed_gate.tripped:
+            self.get_logger().warn("local EKF speed plausible again")
 
     def _on_diag_odom_gps(self, msg: Odometry) -> None:
         x = msg.pose.pose.position.x
@@ -739,6 +782,7 @@ class GnssDatumWatchdog(Node):
         self._datum_lon = fix.longitude
         t_now = self.get_clock().now().nanoseconds * 1e-9
         self._t_lock_s = t_now - self._t_node_start
+        self._trips_at_lock = self._speed_gate.n_trips
 
         h_acc_str = (
             f", h_acc={self._latest_h_acc_m * 100:.1f} cm"
@@ -782,7 +826,7 @@ class GnssDatumWatchdog(Node):
         )
 
         # Publish the locked datum on /gnss_datum (latched). Downstream nodes
-        # (e.g. mission_waypoint_loader) use this as their single source of
+        # (e.g. mission_manager) use this as their single source of
         # truth for the map-frame origin, ensuring they share the exact same
         # fix as the EKF.
         self._datum_pub.publish(fix)
@@ -878,6 +922,18 @@ class GnssDatumWatchdog(Node):
                 f"on {self._bootstrap_set_pose_topic}"
             )
 
+    def _bootstrap_xy_from_fix(self):
+        """(east, north, variance) of the last accepted fix relative to the datum, or None if older than 2 s."""
+        fix = self._last_valid_fix
+        if fix is None or self.get_clock().now().nanoseconds * 1e-9 - fix[0] > 2.0:
+            return None
+        to_utm = Transformer.from_crs(
+            "EPSG:4326", _utm_epsg(self._datum_lat, self._datum_lon), always_xy=True
+        )
+        e0, n0 = to_utm.transform(self._datum_lon, self._datum_lat)
+        e, n = to_utm.transform(fix[2], fix[1])
+        return e - e0, n - n0, fix[3]
+
     def _publish_bootstrap_set_pose(self) -> None:
         # Cancel the firing timer before we either publish or reschedule.
         if self._bootstrap_timer is not None:
@@ -902,19 +958,28 @@ class GnssDatumWatchdog(Node):
         # Jetson, far longer than our default 12 s bootstrap delay. So
         # check subscriber count and retry.
         n_subs = self._bootstrap_pub.get_subscription_count()
-        if n_subs == 0:
+        # Speed gate tripped since the lock: the local displacement is worthless, use GNSS.
+        local_bad = (
+            self._speed_gate.tripped or self._speed_gate.n_trips != self._trips_at_lock
+        )
+        gnss_xy = self._bootstrap_xy_from_fix() if local_bad else None
+        if n_subs == 0 or (local_bad and gnss_xy is None):
+            missing = (
+                f"no subscriber on {self._bootstrap_set_pose_topic}" if n_subs == 0
+                else "no fresh GNSS fix (the local EKF position is not usable)"
+            )
             self._bootstrap_retries = getattr(self, "_bootstrap_retries", 0) + 1
             max_retries = 60  # × 2 s polling = 120 s total wait, plenty
             if self._bootstrap_retries > max_retries:
                 self.get_logger().error(
                     f"[bootstrap] gave up after {self._bootstrap_retries} retries — "
-                    f"no subscriber on {self._bootstrap_set_pose_topic} ever appeared. "
+                    f"{missing}. "
                     "Global EKF cold-started; expect divergence on long bags."
                 )
                 return
             retry_delay = 2.0
             self.get_logger().info(
-                f"[bootstrap] no subscriber on {self._bootstrap_set_pose_topic} yet "
+                f"[bootstrap] {missing} yet "
                 f"(retry {self._bootstrap_retries}/{max_retries}); polling again in "
                 f"{retry_delay:.1f} s"
             )
@@ -938,7 +1003,19 @@ class GnssDatumWatchdog(Node):
         #   - z: absolute local z (pressure-fused depth from water surface).
         #     The global EKF doesn't fuse z from any source other than
         #     predict, so the bootstrap z stays the live reference.
-        if self._local_anchor_valid:
+        cov_xy = self._bootstrap_cov_xy
+        cov_z = self._bootstrap_cov_z
+        z = float(local.pose.pose.position.z)
+        if gnss_xy is not None:
+            dx, dy = gnss_xy[0], gnss_xy[1]
+            cov_xy = max(cov_xy, gnss_xy[2])
+            if not self._speed_gate.healthy:
+                z, cov_z = 0.0, 1.0  # the pressure depth corrects it
+            self.get_logger().warn(
+                "[bootstrap] local EKF speed was implausible since the datum lock: "
+                "starting the global EKF at the GNSS position"
+            )
+        elif self._local_anchor_valid:
             dx = float(local.pose.pose.position.x) - self._local_anchor_x
             dy = float(local.pose.pose.position.y) - self._local_anchor_y
         else:
@@ -948,7 +1025,7 @@ class GnssDatumWatchdog(Node):
             dy = 0.0
         msg.pose.pose.position.x = dx
         msg.pose.pose.position.y = dy
-        msg.pose.pose.position.z = float(local.pose.pose.position.z)
+        msg.pose.pose.position.z = z
         # Orientation: take the local EKF's converged orientation. By
         # construction the map and odom frames share their yaw axis (the
         # static identity bootstrap inside navsat_global_ekf.launch.py keeps
@@ -961,9 +1038,9 @@ class GnssDatumWatchdog(Node):
         # Covariance: 6x6 row-major diagonal. Tight on every component to tell
         # the EKF "trust this pose, reset to it." Off-diagonals zero.
         cov = [0.0] * 36
-        cov[0]  = self._bootstrap_cov_xy   # x
-        cov[7]  = self._bootstrap_cov_xy   # y
-        cov[14] = self._bootstrap_cov_z    # z
+        cov[0]  = cov_xy                   # x
+        cov[7]  = cov_xy                   # y
+        cov[14] = cov_z                    # z
         cov[21] = self._bootstrap_cov_rpy  # roll
         cov[28] = self._bootstrap_cov_rpy  # pitch
         cov[35] = self._bootstrap_cov_rpy  # yaw
@@ -989,7 +1066,7 @@ class GnssDatumWatchdog(Node):
             f"(delta from anchor: dx={msg.pose.pose.position.x:+.2f} m  "
             f"dy={msg.pose.pose.position.y:+.2f} m) "
             f"yaw={yaw_deg:+.2f} deg "
-            f"cov_xy={self._bootstrap_cov_xy:.4f} cov_rpy={self._bootstrap_cov_rpy:.4f}"
+            f"cov_xy={cov_xy:.4f} cov_rpy={self._bootstrap_cov_rpy:.4f}"
         )
 
     def destroy_node(self) -> bool:

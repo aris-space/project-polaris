@@ -281,8 +281,8 @@ These are not part of the branch above; they are listed so this file matches wha
 
 - **DVL speed cap and jump gate (PR #29).** `odometry_covariance_node` also marks a sample as
   no-lock when it is implausible on its own, whatever the beam count and FOM say
-  (`velocity_jump_gate.py`, values in `launch_dvl.launch.py`): speed above `max_speed` 0.9 m/s,
-  or a jump from the last accepted sample above `min(max_velocity_jump + max_acceleration · dt,
+  (`velocity_jump_gate.py`, values in `launch_dvl.launch.py`): speed above `max_speed` (3.0 m/s
+  since 2026-12-17, 0.9 before; see [If DVL filtering fails](#if-dvl-filtering-fails)), or a jump from the last accepted sample above `min(max_velocity_jump + max_acceleration · dt,
   max_velocity_jump_limit)` = `min(0.5 + 2.0 · dt, 1.0)` m/s. After `jump_reaccept_samples` = 5
   consistent rejected samples the gate accepts again. This catches 4-beam glitches (1.95 m/s with
   a small FOM in a June recording) that Layer 2 cannot see.
@@ -297,3 +297,28 @@ These are not part of the branch above; they are listed so this file matches wha
   the local EKF no longer fuses the fallback's `vz = 0` (only `vx`, `vy`; `odom1_config` in
   `ekf_local.yaml`), and the fallback now uses the same 4-beam rule (`dvl_min_good_beams`,
   default 4). The replay results are in the comments at those two places.
+
+## If DVL filtering fails
+
+**Symptoms:** the local EKF velocity jumps to about 1-3 m/s while the vehicle is slow, the local
+position steps by metres, or the log shows `DVL velocity changed persistently, re-accepted` with a
+speed the vehicle cannot have.
+
+**First thing to try:** set `max_speed` back to **1.2** in
+`src/sensors/dvl_a50_pkg/launch/launch_dvl.launch.py` (vehicle) and as the default in
+`odometry_covariance_node.py` (sim), then restart the DVL node. It is read only at start.
+
+**Why:** the cap was raised from 0.9 to 3.0 m/s on 2026-12-17 because 0.9 also dropped correct
+samples: in two sim runs at 0.9-1.1 m/s, 1311 of the 1329 samples that only the 3.0 cap accepts were
+correct. But all known real glitches are at 1.7-2 m/s, so now only the jump check stops them, and it
+misses some:
+
+| Case | Cap 1.2 | Cap 3.0 |
+|---|---|---|
+| 1.95 m/s glitch as the first sample after the node starts | rejected | accepted |
+| 5 consistent 1.95 m/s samples in a row | rejected | accepted on the 5th |
+| Single glitch while cruising at 0.4 m/s | rejected above 1.2 m/s | rejected above about 1.4 m/s |
+
+The local EKF speed gate does not help here: its limit (`local_max_speed_mps`) is also 3.0 m/s.
+A cap of 1.2 keeps nearly all the benefit: in the faster run it accepted 7856 samples, against 7860
+at 3.0 and 6672 at 0.9. Go up to 1.5 only if the vehicle really drives faster than 1.1 m/s.

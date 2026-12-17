@@ -23,8 +23,8 @@ from config_pkg.constants import Comms
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 
 from .pid_param_map import PID_PARAM_MAP, normalize_mavlink_param_id
-from .connection import connect as mavlink_connect
 from .stream_rate import StreamRateMonitor
+from .connection import connect as mavlink_connect
 
 # specifies the directory where logs are saved and the name of the log files
 log_dir = os.path.expanduser("~/polaris_logs")

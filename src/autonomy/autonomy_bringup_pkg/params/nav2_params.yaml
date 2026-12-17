@@ -100,7 +100,7 @@ controller_server:
       # LAKE 2026-12-10: 0.8 (report d_goal). Pool test 12-10 used 0.2 ("reached" early + weak
       # braking from the surge dead band let it coast into the pool wall).
       xy_goal_tolerance: 0.8
-      z_goal_tolerance: 20.0
+      z_goal_tolerance: 0.2   # ice-approach test: arrive at the travel depth before rising
 
     # Controller parameters
     LongStraightLine:
@@ -179,6 +179,26 @@ controller_server:
       min_approach_linear_velocity: 0.1
       approach_velocity_scaling_dist: 7.0
       K_descelerate: 1.0 #0.9 #0.35
+
+      # Dive first: while the vehicle is more than dive_first_enter_m ABOVE the leg's target
+      # depth (e.g. at the surface before the first waypoint), hold surge at 0, dive straight to
+      # that depth (turning in place toward the path meanwhile), and only then go forward.
+      # Releases below dive_first_release_m, or after dive_first_timeout_s (warning; then glides
+      # like before). Once released it stays off until the next goal. Ascents are not gated.
+      dive_first: true
+      dive_first_enter_m: 0.4
+      dive_first_release_m: 0.17   # just above goal_tolerance: no depth correction left for the go phase
+      dive_first_timeout_s: 60.0
+      # false: pure heave while diving (no yaw). In the Polaris frame heave and roll share the
+      # vertical thrusters and yaw shares the lateral ones; together they roll the hull.
+      dive_first_turn_in_place: false
+
+      # Roll-friendly tracking: one thing at a time. Leg start (after any dive): turn in place
+      # until the path is within align_before_surge_rad, then surge (0 = off).
+      align_before_surge_rad: 0.35
+      # Yaw-rate cap while surging; above it the speed drops instead, so the curve is still
+      # followed (0 = off). Tuned from the sim roll measurement.
+      max_yaw_rate_tracking: 0.0
 
     SharpTurn:
       plugin: "orca_nav2/SharpTurnController3D"
@@ -303,8 +323,25 @@ waypoint_follower:
     use_sim_time: False
     loop_rate: 20
     stop_on_failure: False
-    waypoint_task_executor_plugin: "wait_at_waypoint"
-    wait_at_waypoint:
-      plugin: "nav2_waypoint_follower::WaitAtWaypoint"
-      enabled: True
-      waypoint_pause_duration: 1250   # Sleep for 2000ms
+    waypoint_task_executor_plugin: "ice_approach_task_executor"
+    ice_approach_task_executor:
+      plugin: "orca_nav2/IceApproachTaskExecutor"
+      rise_vel: 0.05
+      press_vel: 0.03
+      hold_zero_vel: true   # open-water test: zero Twist during HOLD at the surface (position-hold proxy)
+      descend_vel: 0.05
+      crawl_dist_m: 0.15
+      crawl_vel: 0.02
+      depth_tolerance_m: 0.10
+      rise_timeout_s: 60.0
+      descend_timeout_s: 60.0
+      contact_lost_grace_s: 2.0
+      plain_waypoint_pause_ms: 1250.0
+      cmd_rate_hz: 10.0
+      touching_topic: "/ice_touch_detection/touching"
+      ultrasonic_topic: "/top/ultrasonic/distance"
+      odom_topic: "/odometry/filtered/local"
+      mode_topic: "/mode_control/current_mode"
+      mission_topic: "/mission/active"   # custom_msgs/Mission from mission_manager (latched)
+      match_tolerance_m: 0.3             # goal <-> mission waypoint XY match (not the list index)
+      cmd_vel_topic: "/pixhawk/cmd_vel"

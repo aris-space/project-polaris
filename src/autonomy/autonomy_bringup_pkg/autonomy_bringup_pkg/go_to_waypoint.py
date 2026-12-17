@@ -43,10 +43,14 @@ from autonomy_bringup_pkg.nav2_ready_wait import wait_for_waypoint_follower_acti
 from autonomy_bringup_pkg.pixhawk_ready_wait import (
     PixhawkState,
     ensure_armed_and_mode_guided,
+    make_extnav_callback,
     make_heartbeat_callback,
 )
 from autonomy_bringup_pkg.WGS84_mission_starter import (
+    SPEED_TRIP_TEXT,
     SendGoalResult,
+    StopAndHold,
+    install_stop_and_hold,
     parse_origin,
     publish_disarm_and_spin,
     publish_manual_and_spin,
@@ -74,6 +78,7 @@ def _load_waypoint_file(path: str) -> PoseStamped:
 
 
 def main() -> None:
+    install_stop_and_hold()  # SIGUSR1 = stop and hold (mission_control); SIGINT = abort -> MANUAL
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--index', type=int, default=None,
@@ -96,7 +101,7 @@ def main() -> None:
     parser.add_argument('--odom-topic', default='/odometry/filtered/global',
                         help='Map-frame odometry used for the current depth (default: global EKF).')
     parser.add_argument('--origin', type=parse_origin, default=None,
-                        help='lat,lon,alt_m manual override (default: consume latched /mission_waypoints_enu)')
+                        help='lat,lon,alt_m manual override (default: the active mission on /mission/active)')
     parser.add_argument('--file', type=str, default=None, help='Override CSV (requires --origin).')
     args, ros_args = parser.parse_known_args()
 
@@ -132,6 +137,8 @@ def main() -> None:
         hb_state = PixhawkState()
         node.create_subscription(PixhawkHeartbeat, '/pixhawk/heartbeat',
                                  make_heartbeat_callback(hb_state), 10)
+        node.create_subscription(String, '/mavlink_bridge/extnav_status',
+                                 make_extnav_callback(hb_state), 10)
 
         # Latest map-frame odometry, for replacing the target z with the current depth.
         # BEST_EFFORT-compatible QoS (works with RELIABLE and BEST_EFFORT publishers).
@@ -164,7 +171,7 @@ def main() -> None:
             else:
                 poses = wait_for_mission_waypoints(executor, node)
                 if poses is None:
-                    print('No latched waypoints from mission_waypoint_loader; exiting.', file=sys.stderr)
+                    print('No runnable mission from mission_manager; exiting.', file=sys.stderr)
                     sys.exit(1)
             n = len(poses)
             if args.index > n:
@@ -270,6 +277,11 @@ def main() -> None:
             print('>>> Goal failed; disarm + MANUAL <<<')
             publish_manual_and_spin(executor, node, mode_pub, spins=20)
             publish_disarm_and_spin(executor, node, arm_pub, spins=20)
+        elif result == SendGoalResult.TRIPPED:
+            publish_manual_and_spin(executor, node, mode_pub, spins=15)
+            print(f'>>> {SPEED_TRIP_TEXT}: goal ended, MANUAL, still ARMED. Pilot takes over. <<<')
+        elif result == SendGoalResult.STOPPED:
+            print('>>> Stopped by the operator: HOLDING where the vehicle is (armed + GUIDED) <<<')
         elif result == SendGoalResult.CANCELED and rclpy.ok():
             # send_goal already set MANUAL + disarm on pilot intervention.
             print('>>> Canceled (pilot intervention). <<<')
@@ -278,6 +290,9 @@ def main() -> None:
 
         print('>>> Done <<<')
 
+    except StopAndHold:
+        # Stop before the goal was accepted: nothing to cancel; leave the Pixhawk as it is.
+        print('>>> Stopped before the goal was sent <<<')
     except KeyboardInterrupt:
         if executor is not None and node is not None:
             if mode_pub is not None:

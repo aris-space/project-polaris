@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-Send Nav2 waypoints from the mission CSV transformed at autonomy bringup.
+Run the active mission: send all its waypoints to Nav2 (FollowWaypoints).
 
-By default, subscribes to the latched ``/mission_waypoints_enu`` topic
-published by ``mission_waypoint_loader`` once an RTK-quality fix locks at
-bringup. The same RTK gate as ``gnss_datum_watchdog`` is used, so the
-waypoint origin matches the EKF datum and the Pixhawk's GPS_GLOBAL_ORIGIN.
+By default, reads the latched ``/mission/active`` (custom_msgs/Mission) published
+by ``mission_manager``, which transforms the mission at the GNSS datum (the same
+RTK gate as ``gnss_datum_watchdog``), so the waypoint origin matches the EKF datum
+and the Pixhawk's GPS_GLOBAL_ORIGIN. Load or upload a different mission first
+(start-up UI step 12, /mission_manager/load or /upload); no restart needed.
 
 This means the operator can hit "go" any time after autonomy bringup —
 surface, underwater, hours later — because the transform happens once on
@@ -18,29 +19,26 @@ Manual override (dry runs, replays): pass both ``--origin lat,lon,alt`` and
 from enum import Enum
 import argparse
 import math
+import signal
 import sys
 import time
 
 import rclpy
 from action_msgs.msg import GoalStatus
-from geometry_msgs.msg import PoseArray, PoseStamped
 from nav2_msgs.action import FollowWaypoints
 from rclpy.action import ActionClient
 from rclpy.executors import MultiThreadedExecutor
-from rclpy.qos import (
-    QoSDurabilityPolicy,
-    QoSProfile,
-    QoSReliabilityPolicy,
-)
 from rclpy.signals import SignalHandlerOptions
 from mavros_msgs.msg import State as PixhawkHeartbeat
 from std_msgs.msg import Bool, String
 
 from autonomy_bringup_pkg.load_wgs84_points_to_waypoints import process_coordinates
+from autonomy_bringup_pkg.mission_client import wait_for_mission_poses
 from autonomy_bringup_pkg.nav2_ready_wait import wait_for_waypoint_follower_active
 from autonomy_bringup_pkg.pixhawk_ready_wait import (
     PixhawkState,
     ensure_armed_and_mode_guided,
+    make_extnav_callback,
     make_heartbeat_callback,
     mode_matches,
 )
@@ -53,6 +51,54 @@ class SendGoalResult(Enum):
     CANCELED = 2
     # The action ended as "succeeded", but Nav2 gave up on at least one waypoint.
     MISSED = 3
+    # Stopped by the operator (SIGUSR1, mission_control "Stop -> hold"): goal canceled, vehicle
+    # left armed + GUIDED so the mavlink-bridge watchdog holds position and depth.
+    STOPPED = 4
+    # The bridge reported an implausible local EKF speed and switched to MANUAL. The vehicle must
+    # stay ARMED for the pilot: never disarm on this result.
+    TRIPPED = 5
+
+
+# Parsed by mission_progress.classify_exit.
+SPEED_TRIP_TEXT = 'Local EKF speed implausible'
+
+
+class StopAndHold(Exception):
+    """Raised by the SIGUSR1 handler: cancel the goal, but do NOT switch to MANUAL / disarm."""
+
+
+def install_stop_and_hold() -> None:
+    """SIGUSR1 = "stop and hold" (mission_control); SIGINT stays "abort -> MANUAL + disarm"."""
+    def _handler(_signum, _frame):
+        raise StopAndHold()
+    signal.signal(signal.SIGUSR1, _handler)
+
+
+def cancel_goal_and_wait(executor, goal_handle, timeout_sec: float = 5.0) -> None:
+    """Cancel a FollowWaypoints goal and report how the cancel went."""
+    print('Canceling goal...')
+    cancel_future = goal_handle.cancel_goal_async()
+    try:
+        executor.spin_until_future_complete(cancel_future, timeout_sec=timeout_sec)
+    except Exception:
+        pass
+    if not cancel_future.done():
+        print('Cancel request timed out (Nav2 may be shutting down)')
+        return
+    cancel_response = cancel_future.result()
+    if cancel_response is None:
+        exc = cancel_future.exception()
+        if exc is not None:
+            print(f'Warning: exception while canceling goal: {exc!r}')
+        else:
+            print('Cancel finished without response (shutdown?)')
+    elif len(cancel_response.goals_canceling) == 0:
+        # Goal may have already ended (aborted/succeeded) before cancel arrived.
+        print('Warning: cancel response had no goals_canceling (goal already ended?)')
+    elif cancel_response.goals_canceling[0].goal_id != goal_handle.goal_id:
+        print('Warning: canceled goal with unexpected goal ID')
+    else:
+        print('Goal canceled')
 
 
 def missed_waypoint_indices(action_result) -> list:
@@ -120,70 +166,14 @@ def _print_waypoint_summary(poses, csv_path: str) -> None:
     print(f'  Total path length: {total_dist:.1f}m')
 
 
-_MISSION_WAYPOINTS_TOPIC = '/mission_waypoints_enu'
+def wait_for_mission_waypoints(executor, node, *, timeout_sec: float = 120.0) -> list | None:
+    """Goal poses of the active mission (/mission/active from mission_manager), or None.
 
-
-def wait_for_mission_waypoints(
-    executor, node, *, timeout_sec: float = 120.0
-) -> list | None:
-    """Subscribe to the latched /mission_waypoints_enu and return the PoseStamped[] inside.
-
-    mission_waypoint_loader (started by autonomy.launch.py) waits for an
-    RTK-quality fix on the surface, transforms the mission CSV once, and
-    latches the result on /mission_waypoints_enu (PoseArray, TRANSIENT_LOCAL).
-    We just consume that — the vehicle can be on the surface, underwater, or
-    anywhere in between by the time the operator runs this starter.
-
-    The PoseArray frame_id (= 'map') is propagated to each PoseStamped so
-    Nav2 plans in the same frame the loader anchored at the RTK datum.
+    mission_manager transforms the mission at the GNSS datum and latches it, so the vehicle can be
+    on the surface, underwater, or anywhere in between when the operator runs this starter.
     """
-    state = {'poses': None}
-
-    def _cb(msg: PoseArray) -> None:
-        if state['poses'] is not None:
-            return
-        frame = msg.header.frame_id or 'map'
-        poses = []
-        for p in msg.poses:
-            ps = PoseStamped()
-            # Stamp left at 0 = "latest transform". The PoseArray stamp is when the datum
-            # locked, often minutes before the mission starts: older than the TF buffer, so
-            # Nav2 could not transform the goals to odom (in the sim it is even wall time vs
-            # sim time) and reported waypoints as reached without moving.
-            ps.header.frame_id = frame
-            ps.pose = p
-            poses.append(ps)
-        state['poses'] = poses
-
-    latched_qos = QoSProfile(
-        depth=1,
-        durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
-        reliability=QoSReliabilityPolicy.RELIABLE,
-    )
-    sub = node.create_subscription(
-        PoseArray, _MISSION_WAYPOINTS_TOPIC, _cb, latched_qos
-    )
-
-    deadline = time.time() + timeout_sec
-    print(
-        f'Waiting for latched mission waypoints on {_MISSION_WAYPOINTS_TOPIC} '
-        f'(published by mission_waypoint_loader once RTK locks; up to {timeout_sec:.0f}s)...'
-    )
-    while rclpy.ok() and time.time() < deadline:
-        if state['poses'] is not None:
-            break
-        executor.spin_once(timeout_sec=0.1)
-    node.destroy_subscription(sub)
-
-    if state['poses'] is None:
-        print(
-            f'Timed out after {timeout_sec:.0f}s waiting for {_MISSION_WAYPOINTS_TOPIC}. '
-            f'Check that mission_waypoint_loader has logged an RTK lock '
-            f'(ros2 topic echo --once {_MISSION_WAYPOINTS_TOPIC}).'
-        )
-        return None
-    print(f'Received {len(state["poses"])} latched waypoints from {_MISSION_WAYPOINTS_TOPIC}.')
-    return state['poses']
+    poses, _ = wait_for_mission_poses(executor, node, timeout_sec=timeout_sec)
+    return poses
 
 
 def parse_origin(s: str) -> tuple:
@@ -259,11 +249,17 @@ def send_goal(executor, action_client, send_goal_msg, node, mode_pub, arm_pub,
         # it still has an active goal, causing it to crash (service unreachable)
         # and leaving all other Nav2 nodes stuck in ACTIVE.
         _cancel_sent = False
+        if hb_state is not None:
+            hb_state.speed_tripped = False  # only trips from here on
         _deadline = time.time() + 3600.0
         while rclpy.ok() and not result_future.done() and time.time() < _deadline:
             executor.spin_once(timeout_sec=0.1)
             if hb_state is not None and not _cancel_sent:
-                if not hb_state.armed or not mode_matches(hb_state.mode, 'GUIDED'):
+                if hb_state.speed_tripped:
+                    print(f'>>> {SPEED_TRIP_TEXT}; canceling mission goal <<<')
+                    _cancel_sent = True
+                    goal_handle.cancel_goal_async()
+                elif not hb_state.armed or not mode_matches(hb_state.mode, 'GUIDED'):
                     reasons = []
                     if not hb_state.armed:
                         reasons.append('disarmed')
@@ -273,6 +269,10 @@ def send_goal(executor, action_client, send_goal_msg, node, mode_pub, arm_pub,
                           'canceling mission goal before Nav2 deactivates <<<')
                     _cancel_sent = True
                     goal_handle.cancel_goal_async()
+
+        # Before the goal status: after a trip Nav2 may report canceled, aborted or missed.
+        if hb_state is not None and hb_state.speed_tripped:
+            return SendGoalResult.TRIPPED
 
         if not result_future.done():
             print('Timeout waiting for mission result (Nav2 unreachable?)')
@@ -310,30 +310,7 @@ def send_goal(executor, action_client, send_goal_msg, node, mode_pub, arm_pub,
             print('>>> Interrupted, setting Pixhawk mode to MANUAL <<<')
             publish_manual_and_spin(executor, node, mode_pub, spins=25)
 
-            print('Canceling goal...')
-            cancel_future = goal_handle.cancel_goal_async()
-            try:
-                executor.spin_until_future_complete(cancel_future, timeout_sec=5.0)
-            except Exception:
-                pass
-
-            if not cancel_future.done():
-                print('Cancel request timed out (Nav2 may be shutting down)')
-            else:
-                cancel_response = cancel_future.result()
-                if cancel_response is None:
-                    exc = cancel_future.exception()
-                    if exc is not None:
-                        print(f'Warning: exception while canceling goal: {exc!r}')
-                    else:
-                        print('Cancel finished without response (shutdown?)')
-                elif len(cancel_response.goals_canceling) == 0:
-                    # Goal may have already ended (aborted/succeeded) before cancel arrived.
-                    print('Warning: cancel response had no goals_canceling (goal already ended?)')
-                elif cancel_response.goals_canceling[0].goal_id != goal_handle.goal_id:
-                    print('Warning: canceled goal with unexpected goal ID')
-                else:
-                    print('Goal canceled')
+            cancel_goal_and_wait(executor, goal_handle)
 
             publish_manual_and_spin(executor, node, mode_pub, spins=15)
 
@@ -341,15 +318,23 @@ def send_goal(executor, action_client, send_goal_msg, node, mode_pub, arm_pub,
             publish_disarm_and_spin(executor, node, arm_pub, spins=30)
             return SendGoalResult.CANCELED
         raise
+    except StopAndHold:
+        if goal_handle is None:
+            raise
+        print('>>> Stop requested: canceling the goal, staying armed + GUIDED (holding) <<<')
+        if goal_handle.status in (GoalStatus.STATUS_ACCEPTED, GoalStatus.STATUS_EXECUTING):
+            cancel_goal_and_wait(executor, goal_handle)
+        return SendGoalResult.STOPPED
 
 
 def main() -> None:
+    install_stop_and_hold()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         '--origin',
         type=parse_origin,
         default=None,
-        help='lat,lon,alt_m manual override (default: consume latched /mission_waypoints_enu)',
+        help='lat,lon,alt_m manual override (default: the active mission on /mission/active)',
     )
     parser.add_argument(
         '--file',
@@ -367,8 +352,7 @@ def main() -> None:
     if (args.origin is None) != (args.file is None):
         print(
             'Manual override requires BOTH --origin and --file (or neither, to '
-            'consume the latched /mission_waypoints_enu published by '
-            'mission_waypoint_loader at autonomy bringup).',
+            'run the active mission from mission_manager, /mission/active).',
             file=sys.stderr,
         )
         sys.exit(1)
@@ -403,12 +387,15 @@ def main() -> None:
             make_heartbeat_callback(hb_state),
             10,
         )
+        node.create_subscription(
+            String, '/mavlink_bridge/extnav_status', make_extnav_callback(hb_state), 10
+        )
 
         # Two paths:
-        #   1. Default — consume the latched PoseArray published by
-        #      mission_waypoint_loader, which transformed the CSV at autonomy
-        #      bringup using the same RTK gate as gnss_datum_watchdog. Works
-        #      whether the vehicle is on the surface or already underwater.
+        #   1. Default — the active mission latched on /mission/active by
+        #      mission_manager, transformed at the GNSS datum (same RTK gate as
+        #      gnss_datum_watchdog). Works whether the vehicle is on the surface
+        #      or already underwater.
         #   2. Manual override (--origin AND --file together) — transform the
         #      CSV locally with the operator-provided origin. For dry runs and
         #      replays; bypasses the RTK gate.
@@ -423,14 +410,11 @@ def main() -> None:
                 print(f'Error loading mission: {e}', file=sys.stderr)
                 sys.exit(1)
         else:
-            poses = wait_for_mission_waypoints(executor, node)
+            poses, mission = wait_for_mission_poses(executor, node)
             if poses is None:
-                print(
-                    'No latched waypoints received from mission_waypoint_loader; exiting.',
-                    file=sys.stderr,
-                )
+                print('No runnable mission from mission_manager; exiting.', file=sys.stderr)
                 sys.exit(1)
-            csv_path = '<from mission_waypoint_loader>'
+            csv_path = f'{mission.name} (mission_manager, id {mission.id})'
 
         goal = FollowWaypoints.Goal()
         goal.poses = poses
@@ -482,11 +466,21 @@ def main() -> None:
             print('>>> Post-cancel flush (MANUAL + disarm) <<<')
             publish_manual_and_spin(executor, node, mode_pub, spins=15)
             publish_disarm_and_spin(executor, node, arm_pub, spins=20)
+        elif mission_result == SendGoalResult.TRIPPED and rclpy.ok():
+            publish_manual_and_spin(executor, node, mode_pub, spins=15)
 
-        if mission_result == SendGoalResult.MISSED:
+        if mission_result == SendGoalResult.TRIPPED:
+            print(f'>>> {SPEED_TRIP_TEXT}: mission ended, MANUAL, still ARMED. Pilot takes over. <<<')
+        elif mission_result == SendGoalResult.STOPPED:
+            print('>>> Mission stopped by the operator: HOLDING position (armed + GUIDED) <<<')
+        elif mission_result == SendGoalResult.MISSED:
             print('>>> Mission ended; NOT all waypoints were reached <<<')
         else:
             print('>>> Mission complete <<<')
+
+    except StopAndHold:
+        # Stop before the goal was accepted: nothing to cancel; leave the Pixhawk as it is.
+        print('>>> Stopped before the mission started (no goal sent) <<<')
 
     except KeyboardInterrupt:
         # Interrupt before goal accepted, or re-raised from send_goal - MANUAL then disarm.

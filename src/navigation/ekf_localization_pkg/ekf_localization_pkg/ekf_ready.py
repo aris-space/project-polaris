@@ -3,7 +3,7 @@ ekf_ready — one-shot (or --wait / --watch) readiness check of the localization
 
 Tells you whether it is safe to activate Nav2 and switch to GUIDED:
 
-  NAV2 READY   local EKF publishing, GNSS datum locked, global EKF publishing,
+  NAV2 READY   local EKF publishing with a plausible speed, GNSS datum locked, global EKF publishing,
                TF map -> odom -> base_link available
   GUIDED READY additionally: the mavlink bridge forwards external nav to the Pixhawk
                and the Pixhawk's yaw agrees with ours (else EKF3 latched an old heading
@@ -38,6 +38,8 @@ from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import Float64, String
 from tf2_ros import Buffer, TransformListener
 
+from ekf_localization_pkg.speed_gate import SpeedGate
+
 LATCHED = QoSProfile(depth=1, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
                      reliability=QoSReliabilityPolicy.RELIABLE)
 
@@ -49,6 +51,7 @@ class EkfReadiness:
         self.node = node
         self.t = {}       # topic -> monotonic time of last message
         self.v = {}       # topic -> last value
+        self._speed_gate = SpeedGate()
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, node)
 
@@ -58,9 +61,14 @@ class EkfReadiness:
                 self.v[name] = keep(msg) if keep else msg
             return cb
 
+        def local_odom(msg):
+            v, st = msg.twist.twist.linear, msg.header.stamp
+            self._speed_gate.update((v.x, v.y, v.z), st.sec + st.nanosec * 1e-9)
+            return msg
+
         sd = qos_profile_sensor_data
         sub = node.create_subscription
-        sub(Odometry, "/odometry/filtered/local", stamp("local"), sd)
+        sub(Odometry, "/odometry/filtered/local", stamp("local", local_odom), sd)
         sub(Odometry, "/odometry/filtered/global", stamp("global"), sd)
         sub(NavSatFix, "/gnss_datum", stamp("datum"), LATCHED)
         sub(String, "/imu_yaw_correction/calibration_result",
@@ -89,8 +97,10 @@ class EkfReadiness:
             rows.append({"ok": ok, "label": label, "detail": detail})
             return ok
 
-        local = row(self.fresh("local"), "local EKF publishing (/odometry/filtered/local)",
-                    "" if self.fresh("local") else "no message in the last 1 s")
+        fresh, tripped = self.fresh("local"), self._speed_gate.tripped
+        local = row(fresh and not tripped, "local EKF publishing (/odometry/filtered/local)",
+                    "no message in the last 1 s" if not fresh
+                    else self._speed_gate.reason if tripped else "")
         datum = row("datum" in self.v, "GNSS datum locked (/gnss_datum)",
                     "" if "datum" in self.v else "watchdog still waiting for an RTK fix")
         glob = row(self.fresh("global"), "global EKF publishing (/odometry/filtered/global)",

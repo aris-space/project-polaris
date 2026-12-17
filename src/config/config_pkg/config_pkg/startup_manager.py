@@ -25,6 +25,7 @@ through a shell.
 from __future__ import annotations
 
 import collections
+import importlib
 import json
 import math
 import os
@@ -67,6 +68,14 @@ try:
     from custom_msgs.msg import GnssHeading
 except ImportError:  # pragma: no cover
     GnssHeading = None
+try:
+    from custom_msgs.msg import Mission
+except ImportError:  # pragma: no cover
+    Mission = None
+try:
+    from custom_msgs.msg import MissionCatalog, MissionProgress
+except ImportError:  # pragma: no cover
+    MissionCatalog = MissionProgress = None
 try:
     from xsens_mti_ros2_driver.msg import XsStatusWord
 except ImportError:  # pragma: no cover
@@ -145,6 +154,37 @@ def validate_arg(spec: dict, raw) -> str:
             raise ValueError(f"{spec['name']}: '{s}' not in {choices}")
         return s
     raise ValueError(f"unknown argument type {kind}")
+
+
+def import_srv(name: str):
+    """'custom_msgs/srv/GoToWaypoint' -> the service class."""
+    pkg, kind, cls = name.split("/")
+    return getattr(importlib.import_module(f"{pkg}.{kind}"), cls)
+
+
+def fill_request(srv_type, template: dict, values: dict):
+    """
+    Build a request of srv_type from `template` ({arg} placeholders).
+
+    Each value is cast to its field's type.
+    """
+    req = srv_type.Request()
+    types = srv_type.Request.get_fields_and_field_types()
+    for field, tmpl in (template or {}).items():
+        if field not in types:
+            raise ValueError(f"{srv_type.__name__} has no request field {field}")
+        raw = str(tmpl).format(**values)
+        t = types[field]
+        if t.startswith(("int", "uint")) or t in ("byte", "octet"):
+            val = int(raw)
+        elif t in ("float", "double"):
+            val = float(raw)
+        elif t == "boolean":
+            val = raw.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            val = raw
+        setattr(req, field, val)
+    return req
 
 
 def fill_cmd(cmd, values: dict):
@@ -314,6 +354,18 @@ class StartupManager(Node):
         sub(String, "/sbl/mount", self._keep("sbl_mount", lambda m: json.loads(m.data)), LATCHED)
         sub(String, "/sensors/water/state", self._keep("water", lambda m: json.loads(m.data)), LATCHED)
         sub(String, "/mission_status", self._keep("mission_status", lambda m: m.data), 10)
+        if Mission is not None:
+            # mission_manager's active mission (latched): shows what "Load mission" / an upload loaded.
+            sub(Mission, "/mission/active", self._keep("mission_active", lambda m: (
+                m.name, len(m.waypoints), bool(m.transformed),
+                os.path.basename(m.source))), LATCHED)
+        if MissionCatalog is not None:
+            # Every mission file on the vehicle: the choices of "Load mission" (choices_from).
+            sub(MissionCatalog, "/mission_manager/catalog", self._keep(
+                "mission_catalog", lambda m: [e.file for e in m.entries if e.valid]), LATCHED)
+            # mission_control's run status: the same line the Mission Manager panel shows.
+            sub(MissionProgress, "/mission/progress", self._keep("mission_progress", lambda m: (
+                int(m.state), m.text)), LATCHED)
 
     def _on_diagnostics(self, msg: DiagnosticArray):
         for st in msg.status:
@@ -426,16 +478,24 @@ class StartupManager(Node):
         elif kind == "stop":
             self._stop(step["id"], action["target"])
         elif kind == "service":
-            self._call_trigger(key, action["service"])
+            if action.get("srv"):
+                values = {spec["name"]: validate_arg(spec, args.get(spec["name"],
+                                                                    spec.get("default")))
+                          for spec in self._resolve_args(action)}
+                srv_type = import_srv(action["srv"])
+                self._call_trigger(key, action["service"], srv_type,
+                                   fill_request(srv_type, action.get("request"), values))
+            else:
+                self._call_trigger(key, action["service"])
         elif kind == "param":
             values = {spec["name"]: validate_arg(spec, args.get(spec["name"], spec.get("default")))
-                      for spec in action.get("args", [])}
+                      for spec in self._resolve_args(action)}
             params = {name: str(tmpl).format(**values) for name, tmpl in action["params"].items()}
             self._set_params(key, action["node"], params)
         elif kind == "topic":
-            if action.get("also_stop"):
-                threading.Thread(target=self._stop, args=(step["id"], action["also_stop"]),
-                                 daemon=True).start()
+            also = action.get("also_stop") or []
+            for target in ([also] if isinstance(also, str) else also):
+                threading.Thread(target=self._stop, args=(step["id"], target), daemon=True).start()
             n_sub = self._topic_publisher(action).get_subscription_count()
             self._publish_topic(action)
             self.ran.add(key)
@@ -451,16 +511,43 @@ class StartupManager(Node):
         if run is not None:
             run.stop()
 
-    def _call_trigger(self, key, service):
+    def _resolve_args(self, action) -> list:
+        """Return the action args, `choices_from` filled from live data (missions, waypoints)."""
+        out = []
+        for spec in action.get("args", []):
+            src = spec.get("choices_from")
+            if src:
+                choices = self._live_choices(src) or spec.get("choices", [])
+                spec = dict(spec, type="choice", choices=choices)
+                if spec["choices"] and str(spec.get("default")) not in spec["choices"]:
+                    spec["default"] = self._live_default(src, spec["choices"])
+            out.append(spec)
+        return out
+
+    def _live_choices(self, src: str) -> list:
+        if src == "mission_catalog":
+            return list(self.v.get("mission_catalog") or [])
+        if src == "active_waypoints":
+            active = self.v.get("mission_active")
+            return [str(i) for i in range(1, (active[1] if active else 0) + 1)]
+        raise ValueError(f"unknown choices_from {src}")
+
+    def _live_default(self, src: str, choices: list) -> str:
+        active = self.v.get("mission_active")
+        if src == "mission_catalog" and active and active[3] in choices:
+            return active[3]
+        return choices[0]
+
+    def _call_trigger(self, key, service, srv_type=Trigger, request=None):
         client = self.svc_clients.get(service)
         if client is None:
-            client = self.svc_clients[service] = self.create_client(Trigger, service)
+            client = self.svc_clients[service] = self.create_client(srv_type, service)
         if not client.service_is_ready():
             raise RuntimeError(f"service {service} not available (is its node running?)")
         self.ran.add(key)
         self.last[key] = {"status": "running", "message": f"calling {service} …", "time_s": time.time(),
                           "exit_code": None}
-        fut = client.call_async(Trigger.Request())
+        fut = client.call_async(request if request is not None else srv_type.Request())
 
         def done(f):
             try:
@@ -571,7 +658,7 @@ class StartupManager(Node):
                 pred = VISIBLE_IF.get(action.get("visible_if", ""), lambda _s: True)
                 actions.append({
                     "id": action["id"], "label": action["label"], "kind": action["kind"],
-                    "args": action.get("args", []), "confirm": action.get("confirm"),
+                    "args": self._resolve_args(action), "confirm": action.get("confirm"),
                     "once_warning": action.get("once_warning"),
                     "long_running": bool(action.get("long_running")),
                     "enabled": not blocked, "visible": bool(pred(self)),
@@ -915,8 +1002,23 @@ def check_mission(m):
         rows.append(row("ok", "Pixhawk", f"{hb.mode} · {'ARMED' if hb.armed else 'disarmed'}"))
     else:
         rows.append(row("fail", "Pixhawk", "no heartbeat"))
-    status = m.v.get("mission_status")
-    rows.append(row("ok" if status else "idle", "mission", status or "-"))
+    active = m.v.get("mission_active")
+    if active is None:
+        rows.append(row("fail", "loaded mission", "none (mission_manager running?)"))
+    else:
+        name, n, transformed = active[:3]
+        rows.append(row("ok" if transformed else "warn", "loaded mission",
+                        f"{name} · {n} waypoints" + ("" if transformed else " · waiting for GNSS datum")))
+    progress = m.v.get("mission_progress")
+    if progress is not None:
+        # mission_control: the same line as the Mission Manager panel.
+        state, text = progress
+        level = {9: "fail", 8: "warn", 7: "warn"}.get(state, "ok" if 1 <= state <= 6 else "idle")
+        rows.append(row(level, "mission", text or "-"))
+    else:
+        status = m.v.get("mission_status")
+        rows.append(row("ok" if status else "idle", "mission",
+                        status or "- (mission_control running?)"))
     return rows
 
 

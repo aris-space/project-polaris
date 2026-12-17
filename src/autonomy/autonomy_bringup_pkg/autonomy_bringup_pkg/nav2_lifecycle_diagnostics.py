@@ -16,15 +16,15 @@ for the lifecycle-managed Nav2 nodes:
   UNCONFIGURED / INACTIVE / FINALIZED / UNKNOWN /
     GetState service unreachable                            -> ERROR
 
-We also include a row for mission_waypoint_loader, which is not a lifecycle
-node. Its readiness is inferred from two latched topics: /gnss_datum (published
-once by gnss_datum_watchdog on RTK lock) and /mission_waypoints_enu (published
-once by the loader after the CSV is transformed against that datum):
+We also include a row for mission_manager, which is not a lifecycle node.
+Its readiness is inferred from two latched topics: /gnss_datum (published once
+by gnss_datum_watchdog on RTK lock) and /mission/active (custom_msgs/Mission,
+published by mission_manager on every load / upload / datum change):
 
-  /mission_waypoints_enu received                           -> OK
-  /gnss_datum not yet seen                                  -> WARN ('waiting for datum')
-  /gnss_datum seen, waypoints absent, within grace window   -> WARN ('datum locked, loading...')
-  /gnss_datum seen, waypoints absent, past grace window     -> ERROR (CSV load failed)
+  /mission/active transformed                               -> OK ('<name> (<n> waypoints)')
+  /mission/active not transformed, /gnss_datum not seen     -> WARN ('<name> · waiting for datum')
+  no /mission/active yet                                    -> WARN ('waiting for mission_manager')
+  /gnss_datum seen, mission not transformed past grace      -> ERROR (no valid mission loaded)
 
 Finally we include a 'cmd_vel_output' row that watches /pixhawk/cmd_vel
 (controller_server's remapped output) and cross-references whether the Nav2
@@ -58,7 +58,8 @@ from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 
 from action_msgs.msg import GoalStatus, GoalStatusArray
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
-from geometry_msgs.msg import PoseArray, Twist
+from custom_msgs.msg import Mission
+from geometry_msgs.msg import Twist
 from lifecycle_msgs.msg import State as LifecycleState
 from lifecycle_msgs.srv import GetState
 from sensor_msgs.msg import NavSatFix
@@ -75,8 +76,8 @@ _PARENT_NAME = 'Autonomy Stack'
 _PUBLISH_PERIOD_SEC = 1.0
 _CALL_TIMEOUT_SEC = 2.0
 _DIAG_TOPIC = '/diagnostics_software'
-_MISSION_LOADER_KEY = 'mission_waypoint_loader'
-_MISSION_WAYPOINTS_TOPIC = '/mission_waypoints_enu'
+_MISSION_LOADER_KEY = 'mission_manager'
+_MISSION_TOPIC = '/mission/active'
 _GNSS_DATUM_TOPIC = '/gnss_datum'
 # Grace window after the datum arrives during which "no waypoints yet" is
 # still WARN (CSV processing in flight). Past this window with datum present
@@ -183,25 +184,22 @@ class _NodeTracker:
 
 @dataclass
 class _MissionLoaderTracker:
-    """Tracks mission_waypoint_loader by watching its two latched topics.
+    """Tracks mission_manager by watching its latched /mission/active and /gnss_datum.
 
-    Subscribes (TRANSIENT_LOCAL + RELIABLE, matching the publishers) to:
-      * /gnss_datum         — published once by gnss_datum_watchdog on RTK lock.
-      * /mission_waypoints_enu — published once by the loader after the CSV
-                                 is transformed against that datum.
-
-    Combining the two signals lets us distinguish 'still waiting for datum'
-    (normal during NTRIP cold-start) from 'datum locked but no waypoints'
-    (the loader's CSV-load except branch fired — see mission_waypoint_loader
-    _on_datum). A short grace window absorbs the time the loader spends
-    inside process_coordinates before classifying the silence as a failure.
+    'still waiting for datum' (normal during NTRIP cold-start) is told apart from
+    'datum locked but no usable mission' (no file loaded, or every load failed). A
+    short grace window absorbs the time mission_manager needs to transform.
     """
 
+    name: Optional[str] = None
     waypoint_count: Optional[int] = None
+    transformed: bool = False
     datum_seen_at: Optional[float] = None
 
-    def on_waypoints(self, msg: PoseArray) -> None:
-        self.waypoint_count = len(msg.poses)
+    def on_mission(self, msg: Mission) -> None:
+        self.name = msg.name
+        self.waypoint_count = len(msg.waypoints)
+        self.transformed = bool(msg.transformed)
 
     def on_datum(self, _msg: NavSatFix) -> None:
         if self.datum_seen_at is None:
@@ -213,7 +211,7 @@ class _MissionLoaderTracker:
         return time.monotonic() - self.datum_seen_at
 
     def level(self) -> int:
-        if self.waypoint_count is not None:
+        if self.transformed:
             return DiagnosticStatus.OK
         age = self._datum_age_s()
         if age is not None and age >= _CSV_LOAD_GRACE_SEC:
@@ -221,14 +219,18 @@ class _MissionLoaderTracker:
         return DiagnosticStatus.WARN
 
     def label(self) -> str:
-        if self.waypoint_count is not None:
-            return f'loaded ({self.waypoint_count} waypoints)'
+        if self.transformed:
+            return f'{self.name} ({self.waypoint_count} waypoints)'
         age = self._datum_age_s()
+        if self.name is None:
+            if age is not None and age >= _CSV_LOAD_GRACE_SEC:
+                return 'no mission (mission_manager not running, or no valid file loaded)'
+            return 'waiting for mission_manager'
         if age is None:
-            return 'waiting for datum'
+            return f'{self.name} · waiting for datum'
         if age < _CSV_LOAD_GRACE_SEC:
-            return 'datum locked, loading...'
-        return 'CSV load failed (datum locked but no waypoints)'
+            return f'{self.name} · datum locked, transforming...'
+        return f'{self.name} · datum locked but not transformed'
 
 
 @dataclass
@@ -345,18 +347,17 @@ class Nav2LifecycleDiagnostics(Node):
         ]
 
         self._mission_loader = _MissionLoaderTracker()
-        # Match the loader's QoS exactly (TRANSIENT_LOCAL + RELIABLE) so we
-        # still receive the latched PoseArray when we start after the loader
-        # has already published.
+        # Match mission_manager's QoS exactly (TRANSIENT_LOCAL + RELIABLE) so we
+        # still receive the latched mission when we start after it published.
         latched_qos = QoSProfile(
             depth=1,
             durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
             reliability=QoSReliabilityPolicy.RELIABLE,
         )
         self.create_subscription(
-            PoseArray,
-            _MISSION_WAYPOINTS_TOPIC,
-            self._mission_loader.on_waypoints,
+            Mission,
+            _MISSION_TOPIC,
+            self._mission_loader.on_mission,
             latched_qos,
             callback_group=cb_group,
         )
@@ -406,7 +407,7 @@ class Nav2LifecycleDiagnostics(Node):
         self.get_logger().info(
             f'Publishing Nav2 lifecycle to {_DIAG_TOPIC} at '
             f'{1.0 / _PUBLISH_PERIOD_SEC:.1f} Hz for: {", ".join(_NODES)} '
-            f'(+ {_MISSION_LOADER_KEY} via {_MISSION_WAYPOINTS_TOPIC}, '
+            f'(+ {_MISSION_LOADER_KEY} via {_MISSION_TOPIC}, '
             f'+ {_CMD_VEL_KEY} via {_CMD_VEL_TOPIC})'
         )
 

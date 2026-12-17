@@ -14,17 +14,20 @@
 #   id, label, kind:
 #     process  run a command. long_running: true -> runs until stopped (a Stop button appears);
 #              false -> runs once and reports its exit code.
-#     service  call a std_srvs/Trigger service
+#     service  call a service: std_srvs/Trigger, or `srv: pkg/srv/Type` with
+#              `request: {field: "{arg}"}` (values cast to the field type)
 #     topic    publish once: msg_type empty | bool | string, data
 #     stop     stop the process of another action (target: action id in the same step)
 #     param    set string parameters of a running node (node; params: {name: template}), like
 #              ros2 param set
 #   cmd:       argv list; {name} is replaced by the value of the action argument `name`
 #   args:      inputs shown next to the button: name, label, type (name | name_or_empty | int | float | choice), default,
-#              choices (for choice)
+#              choices (for choice); choices_from: mission_catalog | active_waypoints fills the
+#              choices at runtime (mission files on the vehicle / 1..N of the loaded mission)
 #   confirm:   text of a confirmation dialog before the action runs
 #   once_warning: text shown (with a confirmation) if the action already ran in this session
-#   also_stop: action id (same step) whose process is stopped as well (e.g. the mission on MANUAL)
+#   also_stop: action id, or list of ids (same step), whose processes are stopped as well (e.g. the
+#              mission on MANUAL)
 #   visible_if: predicate in startup_manager.py (VISIBLE_IF registry); the button is hidden otherwise
 
 steps:
@@ -51,9 +54,14 @@ steps:
         kind: process
         long_running: true
         cmd: ["ros2", "launch", "config_pkg", "start_system.launch.py", "start_foxglove:=false",
-              "autonomy:=true", "sbl_mount:={sbl_mount}"]
-        # The mission comes from autonomy_bringup_pkg/params/mission.yaml (mission_csv), not from the panel.
+              "autonomy:=true", "mission_file:={mission_file}", "sbl_mount:={sbl_mount}"]
         args:
+          # Start-up mission. Can be changed later without a restart (step 12 "Load mission", or an
+          # upload from the Foxglove Mission Planner).
+          - {name: mission_file, label: "mission", type: choice, default: "sbl_line_goldbach.csv",
+             choices: &mission_files ["sbl_line_goldbach.csv", "pool_mission.csv",
+                                      "ice_measurement_goldbach_short.csv",
+                                      "ice_measurement_goldbach_long.csv"]}
           - {name: sbl_mount, label: "SBL mount", type: choice, default: "top", choices: ["top", "bottom"]}
       - id: health
         label: "Run health check"
@@ -207,30 +215,47 @@ steps:
     requires: [ekf]
     checks: [nav2]
     actions:
+      # Same backend as the Mission Manager panel (autonomy_bringup_pkg/mission_control).
       - id: activate
         label: "Activate Nav2"
-        kind: process
-        long_running: false
-        cmd: ["ros2", "run", "autonomy_bringup_pkg", "nav2_activate"]
+        kind: service
+        service: /mission_control/activate_nav2
 
   - id: mission
     label: "12 · Mission"
-    hint: "Goes to the waypoint and holds there (armed + GUIDED). MANUAL on the joystick takes over."
+    hint: "Load a mission (or upload one from the Mission Planner), then run all its waypoints, or go to one waypoint and hold there (armed + GUIDED). Stop → hold keeps it GUIDED holding position; Abort → MANUAL disarms. Same runs as the Mission Manager panel."
     requires: [nav2]
     checks: [mission]
     actions:
+      - id: load
+        label: "Load mission"
+        kind: param
+        node: /mission_manager
+        params: {mission_file: "{mission_file}"}
+        args:
+          # choices: every valid file on the vehicle (/mission_manager/catalog), default the loaded one
+          - {name: mission_file, label: "mission", type: choice, choices_from: mission_catalog,
+             default: "sbl_line_goldbach.csv", choices: *mission_files}
+      - id: run
+        label: "Run mission (all waypoints)"
+        kind: service
+        service: /mission_control/run
+        confirm: "Arm and switch to GUIDED, then run ALL waypoints of the loaded mission? At the end it disarms and switches to MANUAL."
       - id: go
         label: "Go to waypoint"
-        kind: process
-        long_running: true
-        cmd: ["ros2", "run", "autonomy_bringup_pkg", "go_to_waypoint", "--index", "{index}"]
+        kind: service
+        service: /mission_control/go_to
+        srv: custom_msgs/srv/GoToWaypoint
+        request: {index: "{index}"}
         args:
-          - {name: index, label: "waypoint", type: choice, default: "1", choices: ["1", "2", "3", "4", "5", "6", "7", "8", "9"]}
-        confirm: "Arm and switch to GUIDED, then go to the waypoint?"
-      - id: manual
-        label: "Stop → MANUAL"
-        kind: topic
-        topic: /pixhawk/mode_cmd
-        msg_type: string
-        data: "MANUAL"
-        also_stop: go
+          # choices: 1..N of the loaded mission
+          - {name: index, label: "waypoint", type: choice, choices_from: active_waypoints, default: "1"}
+        confirm: "Arm and switch to GUIDED, then go to the waypoint and hold there?"
+      - id: stop_hold
+        label: "Stop → hold"
+        kind: service
+        service: /mission_control/stop_hold
+      - id: abort
+        label: "Abort → MANUAL"
+        kind: service
+        service: /mission_control/abort

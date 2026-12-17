@@ -40,8 +40,8 @@ committed in this directory).
  orca_sim_sensors: synthetic DVL, IMU, GNSS, SBL on the vehicle's raw topics + sensor TFs
  vehicle converters: odometry_covariance_node, imu_yaw_correction, pressure_z_ned_to_pose,
                    SBL translator + selector                            (always)
- odom_to_tf:     /odom → TF odom→base_link + /odometry/filtered/local   (ground_truth:=True)
- static TF:      map→odom                                                (ground_truth:=True)
+ odom_to_tf:     /odom → TF odom→base_link + /odometry/filtered/local,
+                 identity map→odom with the same stamp                  (ground_truth:=True)
  ekf_localization.launch.py: ekf_local, gnss_datum_watchdog → navsat + ekf_global,
                  ekf_truth_error                                         (ground_truth:=False)
  autonomy.launch.py (after 5 s): Nav2, BT navigator, mission loader, arm watchdog
@@ -174,15 +174,16 @@ ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \
 - **To fly a whole mission CSV** instead of a single goal, see [3.2](#32-run-a-mission-csv).
 - **Depth is controlled.** The bridge forwards `cmd_vel.linear.z` as heave, so a goal's `z` (map
   frame, negative = below the surface) is reached within the goal checker's `z_goal_tolerance`
-  (0.4 m). Use `z: 0.0` to stay at the surface.
+  (0.2 m). Use `z: 0.0` to stay at the surface.
 
 ### 3.2 Run a mission CSV
 
-The same flow the operator uses on the vehicle: `mission_waypoint_loader` turns a WGS84 mission
-CSV into map-frame waypoints once the GNSS datum locks, and `wgs84_mission_starter` sends them to
-Nav2 as one `FollowWaypoints` goal.
+The same flow the operator uses on the vehicle: `mission_manager` turns a WGS84 mission CSV into
+map-frame waypoints once the GNSS datum locks (`/mission/active`), and `wgs84_mission_starter` sends
+them to Nav2 as one `FollowWaypoints` goal. The Foxglove **Mission Manager** panel (or start-up
+step 12) does the same through `mission_control`.
 
-**Launch with the real EKF.** The loader waits for `/gnss_datum`, which only `gnss_datum_watchdog`
+**Launch with the real EKF.** `mission_manager` waits for `/gnss_datum`, which only `gnss_datum_watchdog`
 (part of the real EKF stack) publishes, so `ground_truth:=True` never gets a mission:
 
 ```bash
@@ -192,11 +193,12 @@ ros2 launch orca_sim_bringup sim_launch.py ground_truth:=False
 The synthetic GNSS guarantees an RTK fix at startup, so the datum locks about 30 s after launch,
 once the selector's IMU heading gate opens.
 
-**Pick the mission** in
-[`autonomy_bringup_pkg/params/mission.yaml`](../autonomy/autonomy_bringup_pkg/params/mission.yaml)
-(`mission_csv`, a file name from `autonomy_bringup_pkg/missions/`). There is no default: a missing,
-empty or wrong name makes `mission_waypoint_loader` exit at launch with a `FATAL` line. The file is
-read once at startup, so relaunch after changing it.
+**Pick the mission** with the launch argument `mission_file` (a file name from
+`autonomy_bringup_pkg/missions/`, or a path), e.g.
+`ros2 launch orca_sim_bringup sim_launch.py ground_truth:=False mission_file:=sim_ice_square.csv`.
+Switch it while running, without a relaunch:
+`ros2 param set /mission_manager mission_file <file>.csv` (or **Load** in the Mission Manager
+panel). A bad file is refused and the current mission stays active.
 
 The CSV must lie near the sim origin, the lat/lon/alt in
 [`missions/default_mission_origin.json`](../autonomy/autonomy_bringup_pkg/missions/default_mission_origin.json)
@@ -429,7 +431,7 @@ hand-estimated, so the drift it produces is not a real disturbance-rejection num
 ```bash
 ros2 launch orca_sim_bringup sim_launch.py world:=ice.world ice_layer:=True gzclient:=True ground_truth:=False
 ```
-- **mission.yaml** needs to be changed to the sim mission.
+- **Mission:** pass `mission_file:=sim_ice_square.csv` (or load it live, see 3.2).
 - **Ice:** static model `ice_layer`, z = −0.3 … +0.1 m over the whole 200 × 200 m scene, with a
   **3 × 3 m hole centred on the origin**, where the vehicle spawns. It is a collision barrier: the
   vehicle cannot pass through it, only surface in the hole. `world:=ice.world` only adds the
@@ -445,7 +447,7 @@ ros2 launch orca_sim_bringup sim_launch.py world:=ice.world ice_layer:=True gzcl
 To change the ice, edit `worlds/ice.world`. Keep the ice as axis-aligned `<box>` collisions of the
 `ice_layer` model: the ultrasonic ray-casts against exactly those.
 
-**Run the mission**, as on the vehicle (set `mission_csv` to `sim_ice_square.csv` first, see 3.2):
+**Run the mission**, as on the vehicle (with `sim_ice_square.csv` loaded, see 3.2):
 
 ```bash
 ros2 topic echo --once /mission_waypoints_enu   # wait until the datum locks (about 30 s)

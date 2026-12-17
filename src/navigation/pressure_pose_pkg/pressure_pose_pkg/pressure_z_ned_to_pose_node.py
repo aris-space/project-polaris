@@ -21,6 +21,11 @@ class PressureZNedToPoseNode(Node):
     samples for ``calibration_duration_s`` seconds, computes their median, and uses it as the
     surface-pressure reference for the rest of the run. The calibrated value is published on
     ``/sensors/pressure/p_surface_pa`` so the Keller node picks it up automatically.
+
+    No pose is published until the calibration is done: the local EKF fuses z with a tiny variance,
+    so the step from the default to the calibrated reference (1865 m in the sim, whose absolute
+    pressure is about -18 MPa) became a false forward velocity that the DVL could not correct
+    (2026-12-16 sim runs). If the window ends without samples (Pixhawk not up yet), it is repeated.
     """
 
     def __init__(self) -> None:
@@ -69,7 +74,7 @@ class PressureZNedToPoseNode(Node):
         if not self._calibrated:
             self.get_logger().info(
                 f"Surface-pressure calibration started: collecting {input_topic} samples "
-                f"for {cal_duration:.0f} s. Using p_surface_pa={p_surf:.1f} Pa in the meantime."
+                f"for {cal_duration:.0f} s. No depth on {output_topic} until it is done."
             )
             self._calibration_timer = self.create_timer(cal_duration, self._finish_calibration)
         else:
@@ -79,15 +84,16 @@ class PressureZNedToPoseNode(Node):
             )
 
     def _finish_calibration(self) -> None:
-        self._calibration_timer.cancel()
-        self._calibrated = True
-
         if not self._calibration_samples:
+            # The timer keeps running, so the next window tries again.
             self.get_logger().warning(
                 "Calibration window ended with no pressure samples. "
-                f"Keeping p_surface_pa={self._p_surface_pa:.2f} Pa."
+                "No depth is published; repeating the calibration."
             )
             return
+
+        self._calibration_timer.cancel()
+        self._calibrated = True
 
         median_pa = statistics.median(self._calibration_samples)
         n = len(self._calibration_samples)
@@ -123,6 +129,9 @@ class PressureZNedToPoseNode(Node):
         p_surface_msg = Float64()
         p_surface_msg.data = p_surface_used
         self.p_surface_pub.publish(p_surface_msg)
+
+        if not self._calibrated:
+            return
 
         depth_vehicle_m = depth_sensor_m - sensor_z_offset_m
         # ENU z is positive up

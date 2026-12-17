@@ -23,6 +23,7 @@ find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(angles REQUIRED)
 find_package(behaviortree_cpp_v3 REQUIRED)
+find_package(custom_msgs REQUIRED)
 
 ament_auto_find_build_dependencies()
 
@@ -101,7 +102,7 @@ pluginlib_export_plugin_description_file(nav2_core progress_checker_3d_plugin.xm
 ament_auto_add_library(ice_approach_task_executor SHARED src/ice_approach_task_executor.cpp)
 target_include_directories(ice_approach_task_executor PRIVATE include)
 ament_target_dependencies(ice_approach_task_executor
-  nav2_util nav2_core rclcpp rclcpp_lifecycle pluginlib geometry_msgs nav_msgs std_msgs)
+  nav2_util nav2_core rclcpp rclcpp_lifecycle pluginlib geometry_msgs nav_msgs std_msgs custom_msgs)
 target_compile_definitions(ice_approach_task_executor PUBLIC "PLUGINLIB__DISABLE_BOOST_FUNCTIONS")
 pluginlib_export_plugin_description_file(nav2_waypoint_follower ice_approach_task_executor_plugin.xml)
 

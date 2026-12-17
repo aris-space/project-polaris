@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -42,6 +43,9 @@ class PixhawkState:
     armed: bool = False
     system_status: int = 0
     last_msg_time: float = 0.0
+    # The bridge paused external nav because of an implausible local EKF speed and switched to
+    # MANUAL (stays armed). Sticky: send_goal clears it when it starts.
+    speed_tripped: bool = False
 
     def update_from_string(self, data: str, now: float) -> None:
         parsed = parse_heartbeat(data)
@@ -135,6 +139,20 @@ def ensure_armed_and_mode_guided(
         return False
     print(f'Pixhawk reports mode {state.mode}.', flush=True)
     return True
+
+
+def make_extnav_callback(state: PixhawkState) -> Callable[[String], None]:
+    """Callback for /mavlink_bridge/extnav_status (JSON, latched): remember a speed trip."""
+
+    def _cb(msg: String) -> None:
+        try:
+            tripped = bool(json.loads(msg.data).get('speed_tripped'))
+        except (ValueError, AttributeError):
+            return
+        if tripped:
+            state.speed_tripped = True
+
+    return _cb
 
 
 def make_heartbeat_callback(state: PixhawkState) -> Callable[['PixhawkHeartbeat'], None]:

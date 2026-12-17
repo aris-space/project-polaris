@@ -90,6 +90,16 @@ UBX-NAV-HPPOSLLH).
 | `h_acc_max_m` | `0.50` | Maximum acceptable horizontal accuracy |
 | `max_fix_distance_m` | `100000` | Reject fixes > this distance from datum |
 | `use_global_ekf` | `true` | Also launch `ekf_global_node` |
+| `local_max_speed_mps` | `3.0` | Local EKF speed above this is implausible (`<= 0` disables the check) |
+| `local_speed_trip_after_s` | `0.5` | Above the limit for this long = trip; shorter spikes are ignored |
+| `local_speed_recover_after_s` | `2.0` | Time within the limit before the local EKF is trusted (also at start-up) |
+
+**Speed gate** (`speed_gate.py`, shared with `mavlink_bridge` and `ekf_ready`): the datum is
+anchored to the local EKF position, so it does not lock until the local EKF speed has been
+plausible for 2 s ("Datum lock waits: …"). If the gate trips between the lock and the global EKF
+start, the global EKF starts at the GNSS position instead of the local displacement. While it is
+tripped, GNSS fixes are not compared with the local EKF. False speeds below the limit are not
+detected.
 
 ---
 

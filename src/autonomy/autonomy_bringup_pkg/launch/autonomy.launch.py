@@ -59,8 +59,6 @@ def generate_launch_description():
 
     nav2_bt_file = os.path.join(orca_bringup_dir, 'behavior_trees', 'orca4_bt.xml')
     nav2_params_file = os.path.join(orca_bringup_dir, 'params', 'nav2_params.yaml')
-    # Which mission CSV to fly; shared by mission_waypoint_loader and mission_waypoints_publisher.
-    mission_params_file = os.path.join(orca_bringup_dir, 'params', 'mission.yaml')
 
     configured_nav2_params = RewrittenYaml(
         source_file=nav2_params_file,
@@ -130,26 +128,33 @@ def generate_launch_description():
         parameters=[configured_nav2_params],
     )
 
-    mission_waypoints_publisher = Node(
+    # The single owner of the active mission (autonomy_bringup_pkg/mission_manager.py): reads the
+    # mission file, transforms it at the GNSS datum, publishes /mission/active (+ the map GeoJSON and
+    # the legacy /mission_waypoints_enu / _meta). The start-up mission is the launch argument
+    # mission_file (a file name in missions/, or a path). Switch LIVE without restarting anything:
+    #   ros2 param set /mission_manager mission_file pool_mission.csv
+    #   ros2 service call /mission_manager/load custom_msgs/srv/LoadMission "{path: pool_mission.csv}"
+    # or upload from the Foxglove Mission Planner (/mission_manager/upload).
+    mission_manager = Node(
         package='autonomy_bringup_pkg',
-        executable='mission_waypoints_publisher',
-        name='mission_waypoints_publisher',
+        executable='mission_manager',
+        name='mission_manager',
         output='screen',
         respawn=respawn,
         respawn_delay=respawn_delay,
-        parameters=[mission_params_file],
+        parameters=[{'mission_file': LaunchConfiguration('mission_file')}],
     )
 
-    # Same mission as the map, so `go_to_waypoint --index N` drives to the SBL line points
-    # (the loader reads mission_csv only at startup; it used to fall back to the old grid).
-    mission_waypoint_loader = Node(
+    # Starts / stops / reports mission runs for the Mission Manager panel and start-up step 12
+    # (autonomy_bringup_pkg/mission_control.py): ~/activate_nav2, ~/run, ~/go_to, ~/stop_hold,
+    # ~/abort; publishes /mission/progress.
+    mission_control = Node(
         package='autonomy_bringup_pkg',
-        executable='mission_waypoint_loader',
-        name='mission_waypoint_loader',
+        executable='mission_control',
+        name='mission_control',
         output='screen',
         respawn=respawn,
         respawn_delay=respawn_delay,
-        parameters=[mission_params_file],
     )
 
     nav2_arm_watchdog = Node(
@@ -219,6 +224,14 @@ def generate_launch_description():
         #     description='Record interesting topics to a rosbag?',
         # ),
         DeclareLaunchArgument(
+            'mission_file',
+            default_value='sbl_line_goldbach.csv',
+            description='Start-up mission for mission_manager: a file name in missions/ (or a '
+                        'path), e.g. sbl_line_goldbach.csv (10..50 m + off-axis 6, 7; default), '
+                        'ice_measurement_goldbach_short.csv. Switch later without a restart: '
+                        'ros2 param set /mission_manager mission_file <file>.',
+        ),
+        DeclareLaunchArgument(
             'respawn',
             default_value='true',
             description='Respawn Nav2 nodes on crash?',
@@ -256,8 +269,8 @@ def generate_launch_description():
         behavior_server,
         bt_navigator,
         waypoint_follower,
-        mission_waypoints_publisher,
-        mission_waypoint_loader,
+        mission_manager,
+        mission_control,
         nav2_arm_watchdog,
         nav2_lifecycle_diagnostics,
         lifecycle_manager,

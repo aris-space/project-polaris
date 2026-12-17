@@ -115,6 +115,24 @@ namespace orca_nav2
     double tick_rate_{};
     double K_descelerate_{};
 
+    // Dive first: hold surge until the vehicle is near the leg's target depth (descents only).
+    bool dive_first_{true};
+    double dive_first_enter_m_{0.4};
+    double dive_first_release_m_{0.2};
+    double dive_first_timeout_s_{60.0};
+    bool diving_{false};         // gate engaged: dive in place, no surge
+    bool dive_done_{false};      // released for this goal: never re-engage mid-leg
+    bool dived_{false};          // a dive happened this goal: hold the leg depth, not the slope
+    bool dive_first_turn_in_place_{false};  // false: pure heave while diving (no yaw)
+
+    // Roll-friendly tracking: one DOF group at a time where possible.
+    double align_before_surge_rad_{0.0};  // leg start: turn in place below this before surge (0 off)
+    double max_yaw_rate_tracking_{0.0};   // yaw-rate cap while surging; slows down instead (0 off)
+    bool aligned_{false};                 // leg-start alignment done for this goal
+    bool aligning_{false};
+    rclcpp::Time dive_start_;
+    geometry_msgs::msg::Point dive_goal_{};  // goal the dive state belongs to
+
     Limiter x_limiter_;
     Limiter z_limiter_;
     Limiter yaw_limiter_;
@@ -531,10 +549,12 @@ namespace orca_nav2
 
       geometry_msgs::msg::Twist cmd_vel;
 
-      // Depth control (linear.z)
-      if (z_dist > goal_tolerance_) {
-        cmd_vel.linear.z = goal_f_base.pose.position.z > 0 ? z_vel_ : -z_vel_;
-        z_limiter_.decelerate(cmd_vel.linear.z, goal_f_base.pose.position.z);
+      // Depth control (linear.z). After a dive-first the path's sloped line (surface ->
+      // target depth) would pull the vehicle back up toward the carrot: hold the leg depth.
+      const double z_err = dived_ ? dz_e : goal_f_base.pose.position.z;
+      if ((dived_ ? std::fabs(z_err) : z_dist) > goal_tolerance_) {
+        cmd_vel.linear.z = z_err > 0 ? z_vel_ : -z_vel_;
+        z_limiter_.decelerate(cmd_vel.linear.z, z_err);
       }
 
       //  XY control (linear.x + angular.z) — Regulated PP
@@ -578,6 +598,14 @@ namespace orca_nav2
             x_limiter_.decelerate(linear_vel, xy_dist_L2_norm);
 
             angular_vel = linear_vel * curvature;
+
+            // Yaw-rate cap: keep the curve, slow down instead of turning harder.
+            if (max_yaw_rate_tracking_ > 0.0 && std::fabs(angular_vel) > max_yaw_rate_tracking_) {
+              linear_vel = std::max(max_yaw_rate_tracking_ / std::fabs(curvature),
+                                    regulated_linear_scaling_min_speed_);
+              angular_vel = std::clamp(linear_vel * curvature,
+                                       -max_yaw_rate_tracking_, max_yaw_rate_tracking_);
+            }
           }
         }
         // else: within XY tolerance, not yet in stateful goal-heading mode → hold still
@@ -588,7 +616,82 @@ namespace orca_nav2
 
       was_rotating_to_path_ = is_rotating_to_path_;
 
+      // ── Dive first ────────────────────────────────────────────────────────
+      // dz_e = leg target z - vehicle z (map, z up). Far above the target depth: no surge,
+      // dive straight to the leg's depth (not the carrot's, which barely moves while the
+      // vehicle doesn't advance), turning in place toward the path meanwhile.
+      if (diveFirstActive(dz_e)) {
+        double lin = 0.0, ang = 0.0;
+        if (dive_first_turn_in_place_ &&
+          std::fabs(angle_to_curv) > rotate_to_heading_release_angle_)
+        {
+          rotateToHeading(lin, ang, angle_to_curv);
+        }
+        cmd_vel.linear.x = 0.0;
+        cmd_vel.angular.z = ang;
+        cmd_vel.linear.z = -z_vel_;
+        z_limiter_.decelerate(cmd_vel.linear.z, dz_e);
+        prev_vel_.linear.x = 0.0;  // surge ramps up from 0 once the gate releases
+      } else if (align_before_surge_rad_ > 0.0 && !aligned_ && xy_dist_L2_norm > goal_tolerance_) {
+        // ── Align before surge: at the start of a leg (after any dive), turn in place to
+        // the path before driving, instead of turning while surging.
+        if (std::fabs(angle_to_curv) > align_before_surge_rad_) {
+          double lin = 0.0, ang = 0.0;
+          // Let the dive's heave ramp out first: no heave and yaw at the same time.
+          if (std::fabs(prev_vel_.linear.z) < 0.01) {
+            rotateToHeading(lin, ang, angle_to_curv);
+          }
+          cmd_vel.linear.x = 0.0;
+          cmd_vel.angular.z = ang;
+          prev_vel_.linear.x = 0.0;
+          if (!aligning_) {
+            RCLCPP_INFO(logger_, "Align before surge: %.0f deg to the path, turning in place",
+              angle_to_curv * 180.0 / M_PI);
+          }
+          aligning_ = true;
+        } else {
+          if (aligning_) {
+            prev_vel_.angular.z = 0.0;  // like the rotate->track handoff: no carried-over yaw
+          }
+          aligned_ = true;
+          aligning_ = false;
+        }
+      }
+
       return cmd_vel;
+    }
+
+    // Hysteresis on the depth error of this leg; once released, stays off until the next goal.
+    bool diveFirstActive(double dz_leg)
+    {
+      if (!dive_first_ || dive_done_) {
+        return false;
+      }
+      const double below = -dz_leg;  // > 0: the target is deeper than the vehicle
+      if (!diving_) {
+        if (below > dive_first_enter_m_) {
+          diving_ = true;
+          dived_ = true;
+          dive_start_ = clock_->now();
+          RCLCPP_INFO(logger_, "Dive first: %.2f m above the leg depth, holding surge", below);
+        } else {
+          dive_done_ = true;  // started at depth (or above it only a little): track normally
+        }
+        return diving_;
+      }
+      const double elapsed = (clock_->now() - dive_start_).seconds();
+      if (below < dive_first_release_m_) {
+        RCLCPP_INFO(logger_, "Dive first: at depth (%.2f m above) after %.1f s, going forward",
+          below, elapsed);
+      } else if (elapsed > dive_first_timeout_s_) {
+        RCLCPP_WARN(logger_, "Dive first: still %.2f m above the leg depth after %.0f s; "
+          "going forward anyway", below, elapsed);
+      } else {
+        return true;
+      }
+      diving_ = false;
+      dive_done_ = true;
+      return false;
     }
 
   public:
@@ -643,6 +746,13 @@ namespace orca_nav2
       PARAMETER(parent, name, min_approach_linear_velocity, 0.05)
       PARAMETER(parent, name, approach_velocity_scaling_dist, 1.0)
       PARAMETER(parent, name, stateful, true)
+      PARAMETER(parent, name, dive_first, true)
+      PARAMETER(parent, name, dive_first_enter_m, 0.4)
+      PARAMETER(parent, name, dive_first_release_m, 0.2)
+      PARAMETER(parent, name, dive_first_timeout_s, 60.0)
+      PARAMETER(parent, name, dive_first_turn_in_place, false)
+      PARAMETER(parent, name, align_before_surge_rad, 0.0)
+      PARAMETER(parent, name, max_yaw_rate_tracking, 0.0)
 
       clock_ = parent->get_clock();
 
@@ -830,6 +940,17 @@ namespace orca_nav2
         throw nav2_core::PlannerException("Received plan with zero length");
       }
       plan_ = plan;
+      {
+        const auto &g = plan.poses.back().pose.position;
+        if (std::hypot(g.x - dive_goal_.x, g.y - dive_goal_.y, g.z - dive_goal_.z) > 0.05) {
+          dive_goal_ = g;
+          diving_ = false;
+          dive_done_ = false;
+          dived_ = false;
+          aligned_ = false;
+          aligning_ = false;
+        }
+      }
       has_reached_xy_tolerance_ = false;
       is_rotating_to_path_ = false;
       was_rotating_to_path_ = false;
