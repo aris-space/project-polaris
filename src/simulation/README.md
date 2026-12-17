@@ -174,7 +174,7 @@ ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \
 - **To fly a whole mission CSV** instead of a single goal, see [3.2](#32-run-a-mission-csv).
 - **Depth is controlled.** The bridge forwards `cmd_vel.linear.z` as heave, so a goal's `z` (map
   frame, negative = below the surface) is reached within the goal checker's `z_goal_tolerance`
-  (0.4 m). Use `z: 0.0` to stay at the surface.
+  (0.2 m). Use `z: 0.0` to stay at the surface.
 
 ### 3.2 Run a mission CSV
 

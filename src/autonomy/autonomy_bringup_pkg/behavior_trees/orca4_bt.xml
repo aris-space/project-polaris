@@ -27,6 +27,10 @@
   </BehaviorTree>
 </root> -->
 
+<!-- IsStraightPathValid: the goal tolerances answer "is this path for THIS goal?", not "have we
+     arrived?" (that is goal_checker in nav2_params.yaml). Keep them tight: the planner ends every path
+     exactly on its goal. With 20 m in z, a waypoint straight above or below the last one reused the
+     old path and counted as reached without moving. -->
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
     <RecoveryNode number_of_retries="10" name="NavigateRecovery">
@@ -35,7 +39,7 @@
         
         <RateController hz="2.0"> 
           <Fallback>
-            <IsStraightPathValid path="{path}" max_xy_dist="0.9" max_z_dist="1.0" goal="{goal}" xy_goal_tolerance="0.8" z_goal_tolerance="20.0"/>
+            <IsStraightPathValid path="{path}" max_xy_dist="0.9" max_z_dist="1.0" goal="{goal}" xy_goal_tolerance="0.05" z_goal_tolerance="0.05"/>
             <ComputePathToPose goal="{goal}" path="{path}" planner_id="StraightLine"/>
           </Fallback>
         </RateController>
@@ -62,7 +66,7 @@
         
         <RateController hz="1.0"> 
           <Fallback>
-            <IsStraightPathValid path="{path}" max_xy_dist="1.5" max_z_dist="1.0" goal="{goal}" xy_goal_tolerance="0.8" z_goal_tolerance="20.0"/>
+            <IsStraightPathValid path="{path}" max_xy_dist="1.5" max_z_dist="1.0" goal="{goal}" xy_goal_tolerance="0.05" z_goal_tolerance="0.05"/>
             <ComputePathToPose goal="{goal}" path="{path}" planner_id="StraightLine"/>
           </Fallback>
         </RateController>
