@@ -53,7 +53,8 @@ ekf_local_node:
     # via use_odometry_yaw, ekf_global_node) runs off the same calibrated
     # heading so map-frame projections, set_pose bootstrap, and GPS fusion
     # all live in a consistent rotational frame. Live system: imu_yaw_
-    # correction is in bringup; offline replay: bag carries
+    # correction is started by config_pkg sensors.launch.py (next to the
+    # Xsens driver, not by the EKF launch); offline replay: bag carries
     # /imu/data_corrected from the live system unless use_imu_yaw_correction
     # is enabled to recompute from raw /imu/data.
     imu0: /imu/data_corrected
@@ -83,18 +84,34 @@ ekf_local_node:
     odom0_nodelay: false
     odom0_differential: false
     odom0_relative: false
+    # Mahalanobis gate on the DVL velocity update: reject an update whose innovation
+    # vs the IMU-predicted velocity is implausibly large for its covariance. Independent
+    # backstop to the node-side beam-count/FOM gating — catches any outlier that slips
+    # through (e.g. a 27 m/s 3-beam glitch gives a huge Mahalanobis distance). Value is a
+    # Mahalanobis distance (not squared); 3-DOF chi2_0.99 ~= 11.3 -> sqrt ~= 3.4. Start
+    # conservative at 8.0 so healthy fast runs are never rejected; tighten via NIS.
+    odom0_twist_rejection_threshold: 8.0
 
     # Thruster-model DVL fallback: body-frame velocity estimated from surge PWM.
     # Published by thruster_velocity_estimator ONLY when DVL has been absent for
     # dvl_timeout_s seconds (default 3 s), so this slot is silent during normal
-    # DVL operation. Covariance ratio vs DVL: ~600 000×, so DVL completely
+    # DVL operation. Its variances are ~1000x those of the DVL, so the DVL
     # dominates whenever it returns — no manual switching needed.
     # Simulation: 60s DVL dropout → 16.8 m IMU-only vs 1.0 m with this source.
+    #
+    # Only vx and vy are fused, NOT vz (2026-11-24). The node reports vz = 0 with
+    # sigma 3 cm/s, but during an outage this filter still gets vz from the
+    # pressure depth (pose0), and that is better: replays of real outages (June
+    # surface grid) and injected ones (lake 2026-10-22) gave a vz error of
+    # 0.047 / 0.046 m/s with vz fused against 0.036 / 0.020 without, and this
+    # vz goes to the Pixhawk as external-navigation velocity. vx / vy have no
+    # other source in an outage; fusing them halved the 30 s dead-reckoning
+    # error against RTK in the real outages (5.4 m -> 2.0 m median).
     odom1: /sensors/thruster/odometry_cov
     odom1_config: [
       false, false, false,
       false, false, false,
-      true,  true,  true,
+      true,  true,  false,
       false, false, false,
       false, false, false
     ]
@@ -118,6 +135,17 @@ ekf_local_node:
     pose0_relative: false
 
     # Process noise covariance (15x15, row-major)
+    # vz process noise 0.05 (was 0.0001): with the tight DVL twist covariance and
+    # odom0_twist_rejection_threshold 8, the old value rejected real heave above ~0.25 m/s^2
+    # (lake waves) -> EKF vz lagged 1.75 s, Pixhawk (fuses ext-nav vz via EK3_SRC1_VELXY=6)
+    # lost depth-loop damping. Replay of 2026-10-22 lake bag: lag 1.75 s -> ~0 s.
+    # vx/vy process noise 0.005 (was 0.0005/0.001, 2026-10-31): the small horizontal Q made the EKF
+    # over-confident (DVL NIS median 1-9 instead of 0.455 on the lake/June bags) and, with
+    # odom0_twist_rejection_threshold 8, rejected valid DVL samples after a short DVL gap while the
+    # vehicle accelerated (velocity lockout; in the sim a 91 s ext-nav runaway to 0.99 m/s).
+    # Replay of 10 bags: lockout up to 28 s -> <= 2.4 s per bag, RTK accuracy equal or better.
+    # Single 4-beam DVL glitches (1.95 m/s, June grid_03) are rejected upstream by the speed
+    # cap / jump gate in dvl_a50_pkg, so the wider Mahalanobis gate no longer lets them in.
     process_noise_covariance: [
       0.00001, 0.0,  0.0,  0.0,  0.0,  0.0,  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
       0.0,  0.00001, 0.0,  0.0,  0.0,  0.0,  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
@@ -125,9 +153,9 @@ ekf_local_node:
       0.0,  0.0,  0.0,  0.001, 0.0,  0.0,  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
       0.0,  0.0,  0.0,  0.0,  0.001, 0.0,  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
       0.0,  0.0,  0.0,  0.0,  0.0,  0.005, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-      0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0005, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-      0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0, 0.001, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-      0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0, 0.0, 0.0001, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+      0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.005, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+      0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0, 0.005, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+      0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0, 0.0, 0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
       0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0, 0.0, 0.0, 0.0001, 0.0, 0.0, 0.0, 0.0, 0.0,
       0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0, 0.0, 0.0, 0.0, 0.0001, 0.0, 0.0, 0.0, 0.0,
       0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0, 0.0, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0, 0.0,

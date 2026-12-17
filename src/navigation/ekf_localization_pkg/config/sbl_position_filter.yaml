@@ -1,0 +1,86 @@
+# sbl_position_filter — SBL pre-filter for the global EKF (odom2 = /odometry/sbl_map).
+# Started only with sbl_mode:=shadow (runs, not fused) or sbl_mode:=fuse (fused); default off. Set on start_system /
+# navigation / ekf_localization launch (passed via gnss_datum_watchdog to navsat_global_ekf.launch.py).
+# VALUES ARE PRELIMINARY: the error model
+# comes from the April/May 2026 bags (vendor-filtered fix, <= 15 m); refit after the lake day (per-ping solve,
+# to 50 m). The topside pose MUST be set per deployment (same values as written to the box).
+sbl_position_filter:
+  ros__parameters:
+    fuse: false                      # set by the launch from sbl_mode (shadow -> false, fuse -> true)
+    fix_source: "ranges"             # ranges (OWN robust solve from the 4 raw ranges, default) | sbl_raw (box solve)
+                                     # | navsatfix (vendor filtered; old bags)
+    receiver_config_topic: "/waterlinked/ugps/sbl_receiver_config"   # latched; receiver geometry, topside frame
+    # Own range solve (design note R7). eps / rho_span from the research session; sigma_delta is what sets the
+    # outlier switch (~4 sigma) -> CAUTIOUS until the lake day. 4 good ranges required (3: thesis F13, R7).
+    range_sigma_a: 0.3
+    range_sigma_b: 0.005
+    range_eps: 0.03
+    range_rho_span: 200.0
+    range_min_inliers: 4
+    sbl_raw_topic: "/waterlinked/ugps/sbl_raw"
+    navsatfix_topic: "/waterlinked_ugps/navsatfix"
+
+    # Topside unit (per deployment): position of the receiver array centre and compass heading of its x axis.
+    topside_lat: 0.0
+    topside_lon: 0.0
+    topside_heading_deg: 0.0
+    receiver_depth_m: 0.35
+    locator_lever_arm: [-0.614, 0.0, 0.197]   # base_link -> sbl_link (sensors launch static TF)
+    gnss_lever_arm: [0.0, 0.0, 0.0]           # base_link -> GNSS antenna (surface calibration only)
+
+    # Corrections
+    sound_speed_correction: true     # box uses 1475 m/s; c from /sensors/water/speed_of_sound_m_s, else Keller T
+    # TODO (path-mean temperature, not built): c comes from the Keller temperature AT THE VEHICLE only, but the
+    # ping travels through all layers between locator and receivers. Under ice the water is layered (~0 °C below
+    # the ice, ~4 °C deeper; c changes ~5 m/s per °C), e.g. vehicle 3 °C / receivers 1 °C -> ~0.35 % range error
+    # (~0.7 m at 200 m). Fix: record a temperature-vs-depth table from the Keller during descent and use the mean
+    # between receiver depth and vehicle depth. Build only if a real St. Moritz / March profile shows strong
+    # layering; check the Keller absolute offset (up to ±1.5 °C = 0.5 %) against a reference thermometer first.
+    default_temperature_c: 4.0
+    temperature_offset_c: 0.0
+    use_own_depth: true
+    calib_rotation_deg: 0.0          # from the surface calibration (status topic "calib_fit")
+    calib_scale: 1.0
+    calib_shift_en: [0.0, 0.0]       # topside position error (E, N), from the same fit
+    fix_delay_s: 0.0
+
+    # Polar error model: sigma_rho^2 = a^2 + (b rho)^2, sigma_t^2 = a_t^2 + (sigma_theta rho)^2
+    # PRELIMINARY (2026-11-24): residuals of the vendor-filtered fix vs RTK after the per-deployment topside fit,
+    # 05-07 bags, 9-21 m (design note R2). Refit for the per-ping sbl_raw solve after the lake day.
+    sigma_rho_a: 0.3
+    sigma_rho_b: 0.09
+    sigma_t_a: 0.8
+    sigma_theta_rad: 0.05
+    measurement_model: "auto"        # fix | polar | auto (polar beyond polar_min_range_m)
+    polar_min_range_m: 15.0
+    fuse_min_interval_s: 1.0         # SBL errors are time-correlated: do not fuse faster than this
+    output_cov_inflation: 1.0
+
+    # Hygiene
+    min_valid_receivers: 4
+    near_field_m: 2.5
+    std_sentinel: 5.0
+    max_std: 50.0
+
+    # Consistency window (EKF-independent)
+    window_s: 30.0
+    max_candidates: 15
+    min_lock: 5
+    gate_sigma: 3.0
+    huber_k: 2.0
+    relock_n: 6
+    dr_drift_m_per_s: 0.03
+
+    # GNSS / SBL source logic: GNSS has strict priority; the SBL is fused only when no GOOD GNSS for gnss_absent_s.
+    # Good GNSS = /gps/validated (watchdog) OR raw /fix with same-epoch h_acc <= gnss_mute_h_acc_m + gnss_fix_ok +
+    # a streak of consistent fixes + jump check against dead reckoning (guards against a receiver reporting wrong
+    # accuracy). OPEN (Gleb 2026-11-25): GNSS quality under clear ice; whether to fuse the SBL at the surface when
+    # GNSS drops out briefly (multipath of the locator at the surface unknown) -> calibration item for March.
+    gnss_fresh_s: 2.0
+    gnss_absent_s: 3.0
+    gnss_mute_h_acc_m: 1.5
+    gnss_mute_streak: 3
+    gnss_jump_floor_m: 2.0
+    sbl_min_depth_m: 0.0             # optional depth guard (0 = off): under ice the vehicle is at ~0.5 m depth
+    depth_hysteresis_m: 0.2
+    sound_speed_default_value: 1500.0  # a reported speed of sound equal to this = "not set" -> Keller temperature

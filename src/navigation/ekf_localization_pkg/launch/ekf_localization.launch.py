@@ -94,6 +94,11 @@ def generate_launch_description():
             "anchor instead of IMU-only dead-reckoning."
         ),
     )
+    sbl_mode_arg = DeclareLaunchArgument(
+        "sbl_mode",
+        default_value="off",
+        description="SBL in the global EKF: 'off' (default; tests), 'shadow' (sbl_position_filter runs, not fused), 'fuse' (field missions). Needs the topside pose in sbl_position_filter.yaml.",
+    )
     use_sim_time_arg = DeclareLaunchArgument(
         "use_sim_time",
         default_value="false",
@@ -178,6 +183,7 @@ def generate_launch_description():
             "navsat_params_file": LaunchConfiguration("navsat_params_file"),
             "global_ekf_params_file": LaunchConfiguration("global_params_file"),
             "use_global_ekf": LaunchConfiguration("use_global_ekf"),
+            "sbl_mode": LaunchConfiguration("sbl_mode"),
             # CRITICAL: the watchdog reads use_sim_time at __init__ to decide
             # whether to forward use_sim_time:=true to its spawned subprocess
             # (navsat_global_ekf.launch.py). It also uses self.get_clock() to
@@ -206,6 +212,7 @@ def generate_launch_description():
             imu0_topic_arg,
             odom_topic_arg,
             use_thruster_fallback_arg,
+            sbl_mode_arg,
             use_sim_time_arg,
             ekf_local_node,
             odometry_validator_node,

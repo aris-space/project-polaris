@@ -12,10 +12,15 @@ find_package(ament_cmake REQUIRED)
 # find_package(<dependency> REQUIRED)
 
 find_package(rosidl_default_generators REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(builtin_interfaces REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/Distance.msg"
   "msg/Profile.msg"
-  DEPENDENCIES 
+  "msg/SblRaw.msg"
+  "msg/SblReceiverConfig.msg"
+  "msg/CalibrationEvent.msg"
+  DEPENDENCIES std_msgs builtin_interfaces
 )
 
 if(BUILD_TESTING)

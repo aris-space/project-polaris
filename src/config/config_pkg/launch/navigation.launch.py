@@ -15,6 +15,7 @@ def generate_launch_description():
     gps_fix_topic_arg_value = LaunchConfiguration("gps_fix_topic")
     p_surface_pa_arg_value = LaunchConfiguration("p_surface_pa")
     start_ekf_arg_value = LaunchConfiguration("start_ekf")
+    sbl_mode_arg_value = LaunchConfiguration("sbl_mode")
 
     ekf_localization_pkg_dir = get_package_share_directory("ekf_localization_pkg")
     pressure_pose_pkg_dir = get_package_share_directory("pressure_pose_pkg")
@@ -30,6 +31,7 @@ def generate_launch_description():
             "use_navsat_transform": use_navsat_transform_arg_value,
             "use_global_ekf": use_global_ekf_arg_value,
             "gps_fix_topic": gps_fix_topic_arg_value,
+            "sbl_mode": sbl_mode_arg_value,
         }.items(),
         condition=IfCondition(start_ekf_arg_value),
     )
@@ -111,10 +113,11 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "gps_fix_topic",
-                default_value="/gps/selected",
+                default_value="/fix",
                 description=(
-                    "NavSatFix topic remapped to navsat_transform gps/fix (selector: GNSS + SBL). "
-                    "Override e.g. /fix if your stack publishes fixes only there."
+                    "NavSatFix topic for the GNSS datum watchdog (raw receiver fixes). "
+                    "The watchdog's accuracy gate needs the receiver's own messages of the "
+                    "same epoch, so /gps/selected (selector: GNSS + SBL) is not the default."
                 ),
             ),
             DeclareLaunchArgument(
@@ -134,6 +137,11 @@ def generate_launch_description():
                 "respawn_delay",
                 default_value="2.0",
                 description="Seconds to wait before restarting a crashed process.",
+            ),
+            DeclareLaunchArgument(
+                "sbl_mode",
+                default_value="off",
+                description="SBL in the global EKF: 'off' (default; tests), 'shadow' (sbl_position_filter runs, not fused), 'fuse' (field missions). Needs the topside pose in sbl_position_filter.yaml.",
             ),
             DeclareLaunchArgument(
                 "start_ekf",

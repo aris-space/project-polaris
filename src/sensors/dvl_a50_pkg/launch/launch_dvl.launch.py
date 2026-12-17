@@ -149,11 +149,24 @@ def _launch_setup(context, *args, **kwargs):
         namespace="sensors",
         parameters=[
             {
-                "twist_linear_covariance_model": "stationary_tep",
+                # Use the DVL's own FOM-based covariance (floored at stationary), and
+                # reject solutions with < min_good_beams (no redundancy -> undetectable
+                # outliers, e.g. the 3-beam 27 m/s lake glitch).
+                "twist_linear_covariance_model": "reported_fom",
+                "min_good_beams": 4,
                 "dvl_variant": "performance",
+                "speed_sigma_scale": 0.0055,  # between performance (0.001) and standard (0.0101)
                 "no_lock_variance": 1.0e6,
                 "angular_covariance": 1000000.0,
                 "velocity_stale_timeout_sec": 0.5,
+                # Plausibility gate on 4-beam samples (see odometry_covariance_node.py):
+                # |v| cap and jump vs last accepted sample -> no-lock. Real max |v| in
+                # 2026 bags 0.71 m/s, real |dv| <= 0.81 m/s; glitches >= 1.7 m/s.
+                "max_speed": 0.9,
+                "max_velocity_jump": 0.5,
+                "max_acceleration": 2.0,
+                "max_velocity_jump_limit": 1.0,
+                "jump_reaccept_samples": 5,
             }
         ],
         output="screen",

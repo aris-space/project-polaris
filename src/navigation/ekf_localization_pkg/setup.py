@@ -33,6 +33,9 @@ setup(
             "gnss_anchored_pose = ekf_localization_pkg.gnss_anchored_pose:main",
             "navsatfix_marker = ekf_localization_pkg.navsatfix_marker:main",
             "imu_yaw_correction = ekf_localization_pkg.imu_yaw_correction:main",
+            "calibration_monitor = ekf_localization_pkg.calibration_monitor:main",
+            "heading_check = ekf_localization_pkg.heading_check:main",
+            "ekf_ready = ekf_localization_pkg.ekf_ready:main",
             "ekf_offline_diagnostic = ekf_localization_pkg.ekf_offline_diagnostic:main",
             "thruster_velocity_estimator = ekf_localization_pkg.thruster_velocity_estimator:main",
             "gps_odom_cov_floor = ekf_localization_pkg.gps_odom_cov_floor:main",
@@ -40,6 +43,7 @@ setup(
             "gps_to_map_position = ekf_localization_pkg.gps_to_map_position:main",
             "topic_rate_probe = ekf_localization_pkg.topic_rate_probe:main",
             "tf_rate_probe = ekf_localization_pkg.tf_rate_probe:main",
+            "sbl_position_filter = ekf_localization_pkg.sbl_position_filter:main",
         ],
     },
 )

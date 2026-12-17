@@ -18,11 +18,16 @@ def generate_launch_description():
     gps_fix_topic_arg_value = LaunchConfiguration("gps_fix_topic")
     p_surface_pa_arg_value = LaunchConfiguration("p_surface_pa")
     start_ekf_arg_value = LaunchConfiguration("start_ekf")
+    sbl_mode_arg_value = LaunchConfiguration("sbl_mode")
 
     manual_control_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(config_pkg_dir, "launch", "manual_control.launch.py")
-        )
+        ),
+        launch_arguments={
+            "autonomy": LaunchConfiguration("autonomy"),
+            "odom_local_start": LaunchConfiguration("odom_local_start")
+        }.items(),
     )
 
     sensors_launch = IncludeLaunchDescription(
@@ -39,6 +44,7 @@ def generate_launch_description():
             "use_navsat_transform": use_navsat_transform_arg_value,
             "use_global_ekf": use_global_ekf_arg_value,
             "gps_fix_topic": gps_fix_topic_arg_value,
+            "sbl_mode": sbl_mode_arg_value,
             "p_surface_pa": p_surface_pa_arg_value,
             "start_ekf": start_ekf_arg_value,
         }.items(),
@@ -47,6 +53,12 @@ def generate_launch_description():
     archimedes_measurement_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(ice_estimates_pkg_dir, "launch", "launch_archimedes_measurement.launch.py")
+        )
+    )
+
+    health_check_launch = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(config_pkg_dir, "launch", "launch_health_check.launch.py")
         )
     )
 
@@ -82,6 +94,16 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument(
+                "autonomy",
+                default_value="false",
+                description="Launch the Nav2 autonomy stack iff true is passed.",
+            ),
+            DeclareLaunchArgument(
+                "odom_local_start",
+                default_value="false",
+                description="Start the local odometry node.",
+            ),
+            DeclareLaunchArgument(
                 "use_navsat_transform",
                 default_value="true",
                 description=(
@@ -95,10 +117,11 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "gps_fix_topic",
-                default_value="/gps/selected",
+                default_value="/fix",
                 description=(
-                    "NavSatFix topic remapped to navsat_transform gps/fix (selector: GNSS + SBL). "
-                    "Override e.g. /fix if your stack publishes fixes only there."
+                    "NavSatFix topic for the GNSS datum watchdog (raw receiver fixes). "
+                    "The watchdog's accuracy gate needs the receiver's own messages of the "
+                    "same epoch, so /gps/selected (selector: GNSS + SBL) is not the default."
                 ),
             ),
             DeclareLaunchArgument(
@@ -110,6 +133,11 @@ def generate_launch_description():
                 ),
             ),
             DeclareLaunchArgument(
+                "sbl_mode",
+                default_value="off",
+                description="SBL in the global EKF: 'off' (default; tests), 'shadow' (sbl_position_filter runs, not fused), 'fuse' (field missions). Needs the topside pose in sbl_position_filter.yaml.",
+            ),
+            DeclareLaunchArgument(
                 "start_ekf",
                 default_value="false",
                 description=(
@@ -117,14 +145,15 @@ def generate_launch_description():
                     "Default false so the IMU (VRU mode) and pressure can settle on land with "
                     "the boat aligned to true East before the EKF starts in water. "
                     "Launch the EKF separately once in water with: "
-                    "`ros2 launch ekf_localization_pkg ekf_localization.launch.py "
-                    "gps_fix_topic:=/gps/selected`."
+                    "`ros2 launch ekf_localization_pkg ekf_localization.launch.py` "
+                    "(its gps_fix_topic default is /fix as well)."
                 ),
             ),
             manual_control_launch,
             sensors_launch,
             navigation_launch,
             archimedes_measurement_launch,
+            health_check_launch,
             foxglove_node,
             recorder_controller_node,
         ]
