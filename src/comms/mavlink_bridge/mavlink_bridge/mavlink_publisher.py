@@ -209,7 +209,7 @@ class MavlinkBridgeSender(Node):
         # "ArduPilot Ready", heartbeat returning after a gap) or the attitude stream stalls.
         self._stream_requests = [
             ("SCALED_PRESSURE2", mavutil.mavlink.MAVLINK_MSG_ID_SCALED_PRESSURE2, 20000),          # 50 Hz
-            ("ATTITUDE_QUATERNION", mavutil.mavlink.MAVLINK_MSG_ID_ATTITUDE_QUATERNION, 20000),    # 50 Hz
+            ("ATTITUDE_QUATERNION", mavutil.mavlink.MAVLINK_MSG_ID_ATTITUDE_QUATERNION, 50000),    # 20 Hz
             ("PID_TUNING", getattr(mavutil.mavlink, "MAVLINK_MSG_ID_PID_TUNING", 194), 100000),    # 10 Hz
             ("SERVO_OUTPUT_RAW", mavutil.mavlink.MAVLINK_MSG_ID_SERVO_OUTPUT_RAW, 20000),          # 50 Hz
         ]
@@ -601,7 +601,7 @@ class MavlinkBridgeSender(Node):
         self.diagnostic_publisher.publish(diag_msg)
 
         # Re-request streams after a detected FC reboot, or if heartbeats arrive but the
-        # 50 Hz attitude stream has stalled for > 3 s (reboot text missed). Rate-limited.
+        # 20 Hz attitude stream has stalled for > 3 s (reboot text missed). Rate-limited.
         now_s = self._now_s()
         attitude_stalled = age_s < 2.0 and (
             self._last_attitude_s is None or now_s - self._last_attitude_s > 3.0

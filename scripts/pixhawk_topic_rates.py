@@ -34,7 +34,7 @@ from std_msgs.msg import Int16MultiArray
 TOPICS = [
     ("/pixhawk/servo_output_raw", Int16MultiArray, 50.0, 45.0),
     ("/pixhawk/scaled_pressure", FluidPressure, 50.0, 40.0),
-    ("/pixhawk/attitude_quaternion", Quaternion, 50.0, 3.0),
+    ("/pixhawk/attitude_quaternion", Quaternion, 20.0, 3.0),
     ("/pixhawk/heartbeat", State, 1.0, 0.8),
 ]
 
