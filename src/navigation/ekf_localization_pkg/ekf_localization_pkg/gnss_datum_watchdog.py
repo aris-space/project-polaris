@@ -32,6 +32,23 @@ _DEG2RAD = math.pi / 180.0
 _EARTH_R_M = 6_371_000.0
 
 
+def navsat_datum_yaml(lat: float, lon: float) -> str:
+    """Parameter file with navsat_transform's datum.
+
+    robot_localization reads `datum` as [latitude, longitude, YAW in rad] (the yaw of the
+    world frame relative to ENU), NOT [lat, lon, altitude]. Writing the altitude there
+    (until 2026-12-13) rotated navsat_transform's map<->UTM transform by (alt mod 2*pi):
+    at Goldbach 453.015 m -> 35.9 deg, so /gps/filtered was rotated about the datum.
+    The map frame is ENU-aligned (gps_to_map_position, global_ekf_to_navsatfix), so the yaw
+    is 0. The datum altitude is passed separately (datum_alt launch argument).
+    """
+    return (
+        "navsat_transform_node:\n"
+        "  ros__parameters:\n"
+        f"    datum: [{float(lat)!r}, {float(lon)!r}, 0.0]\n"
+    )
+
+
 def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dlat = (lat2 - lat1) * _DEG2RAD
     dlon = (lon2 - lon1) * _DEG2RAD
@@ -835,11 +852,7 @@ class GnssDatumWatchdog(Node):
 
         # Write a minimal YAML with just the datum; loaded second in the launch
         # so it overrides any placeholder datum in the base navsat params file.
-        datum_yaml = (
-            "navsat_transform_node:\n"
-            "  ros__parameters:\n"
-            f"    datum: [{fix.latitude}, {fix.longitude}, {fix.altitude}]\n"
-        )
+        datum_yaml = navsat_datum_yaml(fix.latitude, fix.longitude)
         datum_file = Path(tempfile.mkdtemp()) / "gnss_datum.yaml"
         datum_file.write_text(datum_yaml)
 

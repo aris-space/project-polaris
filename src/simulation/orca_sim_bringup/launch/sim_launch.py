@@ -51,10 +51,13 @@ from launch.actions import (
     ExecuteProcess,
     GroupAction,
     IncludeLaunchDescription,
+    LogInfo,
+    RegisterEventHandler,
     SetEnvironmentVariable,
     TimerAction,
 )
 from launch.conditions import IfCondition, UnlessCondition
+from launch.event_handlers import OnProcessIO
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import (
     EnvironmentVariable,
@@ -63,6 +66,7 @@ from launch.substitutions import (
     PathJoinSubstitution,
 )
 from launch_ros.actions import Node, SetParameter
+from launch_ros.parameter_descriptions import ParameterValue
 
 # ArduSub SITL serves one MAVLink client per TCP serial port:
 # SERIAL0 5760, SERIAL1 5762, SERIAL2 5763. Receiver, GCS heartbeat and
@@ -83,13 +87,35 @@ def _ardusub_home(mission_origin_json: str) -> str:
     return f"{float(o['lat'])},{float(o['lon'])},{float(o['alt'])},{float(o.get('yaw', 0.0))}"
 
 
+_EKF_STARTED = []
+
+
+def _start_ekf_after_pressure_calibration(event):
+    """OnProcessIO callback: include the EKF stack once, on the pressure node's calibration line."""
+    if _EKF_STARTED or b'Surface pressure calibrated' not in event.text:
+        return None
+    _EKF_STARTED.append(True)
+    ekf_dir = get_package_share_directory('ekf_localization_pkg')
+    return [
+        LogInfo(msg='[sim] surface pressure calibrated -> starting the EKF stack'),
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
+                os.path.join(ekf_dir, 'launch', 'ekf_localization.launch.py')),
+            launch_arguments={
+                'use_sim_time': 'true',
+                'gps_fix_topic': '/gps/selected',
+                'use_thruster_fallback': 'false',
+            }.items(),
+        ),
+    ]
+
+
 def generate_launch_description():
     sim_bringup_dir = get_package_share_directory('orca_sim_bringup')
     orca_description_dir = get_package_share_directory('orca_description')
     autonomy_bringup_dir = get_package_share_directory('autonomy_bringup_pkg')
     mavlink_bridge_dir = get_package_share_directory('mavlink_bridge')
     sim_sensors_dir = get_package_share_directory('orca_sim_sensors')
-    ekf_localization_dir = get_package_share_directory('ekf_localization_pkg')
     pressure_pose_dir = get_package_share_directory('pressure_pose_pkg')
     ice_touch_detection_dir = get_package_share_directory('ice_touch_detection_pkg')
 
@@ -140,6 +166,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'sensor_seed', default_value='-1',
             description='Random seed for the synthetic sensors (-1 = different every run).'),
+        DeclareLaunchArgument(
+            'clock_rate_hz', default_value='100.0',
+            description='Rate of /clock for ROS nodes (Gazebo steps at 400 Hz). Sim-time timers '
+                        'resolve to 1/clock_rate_hz; the fastest timer is the 30 Hz local EKF.'),
 
         # ArduSub SITL with the JSON physics backend (Gazebo ArduPilotPlugin on 9002).
         # -w wipes eeprom so sub.parm always applies; yaw in --home is ignored (Gazebo owns it).
@@ -182,8 +212,21 @@ def generate_launch_description():
                 '/ocean_current@geometry_msgs/msg/Vector3]gz.msgs.Vector3d',
                 '/xsens_imu@sensor_msgs/msg/Imu[gz.msgs.IMU',
             ],
-            remappings=[('/model/orca4/odometry', '/odom'),
+            remappings=[('/clock', '/clock_raw'),
+                        ('/model/orca4/odometry', '/odom'),
                         ('/xsens_imu', '/sim/xsens/imu_raw')],
+            output='screen',
+        ),
+        # /clock_raw (every physics step) -> /clock at clock_rate_hz. Every rclpy node on sim time
+        # pays ~1 ms per /clock message; at the physics rate the ~25 nodes starved Gazebo/ArduSub
+        # (real-time factor 0.2-0.4). Measured 2026-10-27 with the 2.5 ms step: 200 Hz -> RTF 0.57,
+        # 100 Hz -> RTF 1.01 (thesis sim branch; ported 2026-12-16, pre-PR sim test ran at 0.2x).
+        Node(
+            package='orca_sim_bringup',
+            executable='clock_throttle.py',
+            name='clock_throttle',
+            parameters=[{'rate_hz': ParameterValue(LaunchConfiguration('clock_rate_hz'),
+                                                   value_type=float)}],
             output='screen',
         ),
 
@@ -283,20 +326,19 @@ def generate_launch_description():
         # navigation.launch.py starts it (gps_fix_topic /gps/selected). use_sim_time must be
         # passed explicitly: the watchdog forwards it to the navsat/ekf_global it spawns.
         # thruster_velocity_estimator is left out: it has no use_sim_time and is being retired.
-        TimerAction(
-            period=3.0,
-            actions=[
-                IncludeLaunchDescription(
-                    PythonLaunchDescriptionSource(
-                        os.path.join(ekf_localization_dir, 'launch', 'ekf_localization.launch.py')),
-                    launch_arguments={
-                        'use_sim_time': 'true',
-                        'gps_fix_topic': '/gps/selected',
-                        'use_thruster_fallback': 'false',
-                    }.items(),
-                    condition=UnlessCondition(ground_truth),
-                ),
-            ],
+        #
+        # Started only after pressure_z_ned_to_pose has calibrated its surface reference (10 s of
+        # sim time at the surface, where the vehicle spawns), not on a fixed 3 s timer. Before the
+        # calibration it uses p_surface_pa = 101325 Pa, but SITL's Bar30 pressure is computed from
+        # the ABSOLUTE altitude (as if the water surface were at sea level), so the node published
+        # z = +hundreds of m for 10 s and then stepped to the real depth. The local EKF took that
+        # step and carried it into x/y: 50-400 m local error (thesis sim branch 2026-10-27; the
+        # pre-PR sim test 2026-12-16 ran away the same way, ~7 m/s at rest). Waiting for the
+        # calibration avoids it without touching vehicle code.
+        RegisterEventHandler(
+            OnProcessIO(on_stdout=_start_ekf_after_pressure_calibration,
+                        on_stderr=_start_ekf_after_pressure_calibration),
+            condition=UnlessCondition(ground_truth),
         ),
         Node(
             package='orca_sim_sensors',

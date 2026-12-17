@@ -132,7 +132,7 @@ def generate_launch_description():
     # mission file, transforms it at the GNSS datum, publishes /mission/active (+ the map GeoJSON and
     # the legacy /mission_waypoints_enu / _meta). The start-up mission is the launch argument
     # mission_file (a file name in missions/, or a path). Switch LIVE without restarting anything:
-    #   ros2 param set /mission_manager mission_file sbl_line_goldbach_short.csv
+    #   ros2 param set /mission_manager mission_file pool_mission.csv
     #   ros2 service call /mission_manager/load custom_msgs/srv/LoadMission "{path: pool_mission.csv}"
     # or upload from the Foxglove Mission Planner (/mission_manager/upload).
     mission_manager = Node(
@@ -228,7 +228,6 @@ def generate_launch_description():
             default_value='sbl_line_goldbach.csv',
             description='Start-up mission for mission_manager: a file name in missions/ (or a '
                         'path), e.g. sbl_line_goldbach.csv (10..50 m + off-axis 6, 7; default), '
-                        'sbl_line_goldbach_short.csv (3..15 m, 20 m cable), '
                         'ice_measurement_goldbach_short.csv. Switch later without a restart: '
                         'ros2 param set /mission_manager mission_file <file>.',
         ),

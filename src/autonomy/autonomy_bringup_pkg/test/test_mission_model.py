@@ -141,8 +141,8 @@ def test_depth_rows_get_z_minus_depth_independent_of_datum_alt():
 
 
 def test_enu_distance_matches_the_sbl_line_spacing():
-    # sbl_line_goldbach_short: stations 3 m apart along the line.
-    m = read_mission_file(MISSIONS / 'sbl_line_goldbach_short.csv')
+    # ice_measurement_goldbach_short: stations 3 m apart along the line.
+    m = read_mission_file(MISSIONS / 'ice_measurement_goldbach_short.csv')
     enu = waypoints_to_enu(m.waypoints, GOLDBACH)
     for (e1, n1, _), (e2, n2, _) in zip(enu, enu[1:]):
         assert math.hypot(e2 - e1, n2 - n1) == pytest.approx(3.0, abs=0.05)

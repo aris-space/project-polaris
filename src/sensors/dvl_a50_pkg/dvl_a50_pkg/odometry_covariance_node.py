@@ -127,6 +127,13 @@ class OdometryCovarianceNode(Node):
         self.declare_parameter("max_acceleration", 2.0)
         self.declare_parameter("max_velocity_jump_limit", 1.0)
         self.declare_parameter("jump_reaccept_samples", 5)
+        # Velocity scale (true / DVL), applied to vx, vy, vz before the gates. Lake 2026-12-11/12: the A50
+        # read ~2 % slow against RTK with the sound speed set correctly (research LAKE_CALIBRATION_RESULTS
+        # S2: 1.021 weighted, 1.017 over deep water; GNSS Doppler 1.021). Not yet shown to be constant
+        # (May 2026 with 1500 m/s set: ~1.006) -> one value until a test says otherwise. Runtime-settable.
+        self.declare_parameter("velocity_scale", 1.0)
+        self._velocity_scale = self._checked_scale(float(self.get_parameter("velocity_scale").value))
+        self.add_on_set_parameters_callback(self._on_set_parameters)
 
         self._cov_model = (
             self.get_parameter("twist_linear_covariance_model").value or "stationary_tep"
@@ -221,6 +228,33 @@ class OdometryCovarianceNode(Node):
             )
         )
 
+    VELOCITY_SCALE_RANGE = (0.9, 1.1)
+
+    def _checked_scale(self, value: float) -> float:
+        lo, hi = self.VELOCITY_SCALE_RANGE
+        if not (lo <= value <= hi):
+            self.get_logger().error(f"velocity_scale {value:g} outside [{lo}, {hi}] -> using 1.0")
+            return 1.0
+        if value != 1.0:
+            self.get_logger().info(f"DVL velocity_scale = {value:g} (applied to vx, vy, vz)")
+        return value
+
+    def _on_set_parameters(self, params):
+        from rcl_interfaces.msg import SetParametersResult
+        for p in params:
+            if p.name == "velocity_scale":
+                lo, hi = self.VELOCITY_SCALE_RANGE
+                try:
+                    v = float(p.value)
+                except (TypeError, ValueError):
+                    return SetParametersResult(successful=False, reason="velocity_scale must be a number")
+                if not (lo <= v <= hi):
+                    return SetParametersResult(successful=False,
+                                               reason=f"velocity_scale must be within [{lo}, {hi}]")
+                self._velocity_scale = v
+                self.get_logger().info(f"DVL velocity_scale -> {v:g}")
+        return SetParametersResult(successful=True)
+
     def _effective_lock_vz_variance(self) -> float:
         z = self._lock_var_vz_raw
         f = self._lock_var_vz_floor
@@ -280,6 +314,11 @@ class OdometryCovarianceNode(Node):
         return False
 
     def odometry_callback(self, msg: Odometry):
+        if self._velocity_scale != 1.0:
+            lin = msg.twist.twist.linear
+            lin.x *= self._velocity_scale
+            lin.y *= self._velocity_scale
+            lin.z *= self._velocity_scale
         cov = list(msg.twist.covariance)
         evx, evy, evz = self._stationary_lock_linear_variances_effective()
 

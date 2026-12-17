@@ -1,8 +1,13 @@
 import json
+import os
+import sys
 
 import pytest
 
-from uwgpsg2_ros2_interface.sbl_mount_math import (
+# Same import style as the other tests in this folder: they put the module folder on sys.path, and then
+# its uwgpsg2_ros2_interface.py shadows the package (a package import failed in colcon test, 2026-12-16).
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "uwgpsg2_ros2_interface"))
+from sbl_mount_math import (  # noqa: E402
     DEFAULT_MOUNT, MOUNTS, lever_arm, mount_message, parse_mount_message)
 
 
