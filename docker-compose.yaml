@@ -33,7 +33,18 @@ services:
     entrypoint: [ "/bin/bash", "/ros2_ws/entrypoint.sh" ]
     stdin_open: true
     tty: true
-    command: [ "bash", "-lc", "sleep infinity" ]
+    # After the build: start the base (Foxglove bridge + startup_manager) so the whole start-up can be
+    # done from the Foxglove "Start-up (POLARIS)" panel. Restarted if it ends. START_BASE=0 -> only
+    # `sleep infinity` (as before; start everything by hand).
+    command:
+      - bash
+      - -lc
+      - >-
+        if [ "$${START_BASE:-1}" = "1" ]; then
+        source /opt/ros/humble/setup.bash && source /ros2_ws/install/setup.bash &&
+        while true; do ros2 launch config_pkg base.launch.py;
+        echo "[base] base.launch.py ended, restarting in 5 s"; sleep 5; done;
+        else sleep infinity; fi
     restart: unless-stopped
 
   development-container:
@@ -42,3 +53,4 @@ services:
     container_name: ${DEV_CONTAINER_NAME:-development-container}
     runtime: runc
     profiles: [dev]
+    command: [ "bash", "-lc", "sleep infinity" ]

@@ -4,11 +4,45 @@ from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
     IncludeLaunchDescription,
+    OpaqueFunction,
 )
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import EnvironmentVariable, LaunchConfiguration
 from launch_ros.actions import Node
+
+from config_pkg.constants import Ports
+
+
+def _truthy(context, name):
+    return LaunchConfiguration(name).perform(context).strip().lower() in ("true", "1", "yes", "on")
+
+
+def check_serial_ports(context, *args, **kwargs):
+    """Refuse to start when the second GNSS receiver shares a bridge UART with another enabled sensor.
+
+    Two processes on one tty corrupt each other's bytes (the ping sonar and the ultrasonics also write requests),
+    and a lock does not help (pyserial's exclusive flag is advisory; root ignores TIOCEXCL). So this is a loud
+    launch error, not a silent switch-off: decide which device owns the port and set the matching start_* arg.
+    """
+    if not _truthy(context, "start_gnss2"):
+        return []
+    users = {
+        "start_ping_sonar": ("ping sonar", Ports.PING_SONAR_PORT),
+        None: ("top ultrasonic (always started)", Ports.TOP_ULTRASONIC_PORT),
+    }
+    clashes = [
+        label if arg is None else f"{label} ({arg})"
+        for arg, (label, port) in users.items()
+        if port == Ports.GNSS2_PORT and (arg is None or _truthy(context, arg))
+    ]
+    if clashes:
+        raise RuntimeError(
+            f"Serial port clash on {Ports.GNSS2_PORT}: the second GNSS receiver (Ports.GNSS2_PORT) and "
+            f"{', '.join(clashes)} would both open it. Set that sensor's start_* argument to false, set "
+            "start_gnss2:=false, or change Ports.GNSS2_PORT in config_pkg/constants.py."
+        )
+    return []
 
 
 def generate_launch_description():
@@ -28,6 +62,12 @@ def generate_launch_description():
     start_imu_yaw_correction_arg_value = LaunchConfiguration(
         "start_imu_yaw_correction", default="true"
     )
+    start_gnss2_arg_value = LaunchConfiguration("start_gnss2", default="true")
+    start_dual_gnss_heading_arg_value = LaunchConfiguration(
+        "start_dual_gnss_heading", default="true"
+    )
+    start_ping_sonar_arg_value = LaunchConfiguration("start_ping_sonar", default="false")
+
     dvl_respawn_arg_value = LaunchConfiguration("dvl_respawn", default="true")
     keller_respawn_arg_value = LaunchConfiguration("keller_respawn", default="true")
     usb_cam_respawn_arg_value = LaunchConfiguration("usb_cam_respawn", default="false")
@@ -38,7 +78,7 @@ def generate_launch_description():
     jetson_temperature_respawn_arg_value = LaunchConfiguration(
         "jetson_temperature_respawn", default="true"
     )
-    enable_water_sos_arg_value = LaunchConfiguration("enable_water_sos", default="false")
+    enable_water_sos_arg_value = LaunchConfiguration("enable_water_sos", default="true")
     water_sos_respawn_arg_value = LaunchConfiguration(
         "water_sos_respawn", default="true"
     )
@@ -77,6 +117,7 @@ def generate_launch_description():
         launch_arguments={
             "respawn": gnss_respawn_arg_value,
             "respawn_delay": respawn_delay_arg_value,
+            "start_gnss2": start_gnss2_arg_value,
             "use_ntrip": use_ntrip_arg_value,
             "ntrip_use_https": ntrip_use_https_arg_value,
             "ntrip_host": ntrip_host_arg_value,
@@ -90,7 +131,7 @@ def generate_launch_description():
 
     ultrasonic_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            os.path.join(ultrasonic_driver_pkg_dir, "launch", "front_and_top.launch.py")
+            os.path.join(ultrasonic_driver_pkg_dir, "launch", "top.launch.py")
         ),
         launch_arguments={
             "respawn": ultrasonic_respawn_arg_value,
@@ -141,6 +182,35 @@ def generate_launch_description():
             }
         ],
         condition=IfCondition(start_imu_yaw_correction_arg_value),
+    )
+
+    # Vehicle heading from the two GNSS antennas (rear = /ubx_nav_hp_pos_llh, front = /gnss2/...), both RTK fixed,
+    # minus the antenna baseline's yaw from the TFs base_link -> gnss_link / gnss_link_2: /gnss/heading.
+    # Reference of the manual heading calibration in imu_yaw_correction (heading_source auto / dual_antenna).
+    dual_gnss_heading_node = Node(
+        package="ekf_localization_pkg",
+        executable="dual_gnss_heading",
+        name="dual_gnss_heading",
+        output="screen",
+        # Antenna frames from the CAD (gnss_antennas.yaml, 2026-12-10): the temporary "assume on the x axis"
+        # mode is off. Baseline tolerance 0.08 m: CAD 0.798 m vs measured RTK 0.747-0.779 m (phase centre).
+        parameters=[{"assume_x_baseline": False, "baseline_tol_m": 0.08}],
+        respawn=True,
+        respawn_delay=2.0,
+        condition=IfCondition(start_dual_gnss_heading_arg_value),
+    )
+
+    # Sound-speed corrected SBL fixes, always on (independent of sbl_mode / the EKF, NOT fused):
+    # /waterlinked_ugps/navsatfix_corrected (vendor fix rescaled) and /waterlinked_ugps/navsatfix_own (own range
+    # solve). Sound speed from water_sound_speed (/sensors/water/speed_of_sound_m_s).
+    sbl_corrected_fix_node = Node(
+        package="ekf_localization_pkg",
+        executable="sbl_corrected_fix",
+        name="sbl_corrected_fix",
+        output="screen",
+        respawn=True,
+        respawn_delay=2.0,
+        condition=IfCondition(LaunchConfiguration("start_sbl_corrected_fix", default="true")),
     )
 
     # Live check of the heading in use against the RTK course (minus the DVL crab angle) on straight
@@ -238,6 +308,7 @@ def generate_launch_description():
         output="screen",
         respawn=ping_sonar_respawn,
         respawn_delay=respawn_delay,
+        condition=IfCondition(start_ping_sonar_arg_value),
     )
 
     jetson_temperature_node = Node(
@@ -278,6 +349,32 @@ def generate_launch_description():
                     "Start imu_yaw_correction (/imu/data -> /imu/data_corrected). "
                     "Set false only if the node is started by hand; two instances "
                     "would both publish /imu/data_corrected."
+                ),
+            ),
+            DeclareLaunchArgument(
+                "start_gnss2",
+                default_value="true",
+                description=(
+                    "Start the serial driver of the second GNSS receiver (front antenna) on "
+                    f"Ports.GNSS2_PORT = {Ports.GNSS2_PORT} -> /gnss2/*."
+                ),
+            ),
+            DeclareLaunchArgument(
+                "start_dual_gnss_heading",
+                default_value="true",
+                description="Start dual_gnss_heading: vehicle heading from the two RTK antennas (/gnss/heading).",
+            ),
+            DeclareLaunchArgument(
+                "start_sbl_corrected_fix",
+                default_value="true",
+                description="Start sbl_corrected_fix: sound-speed corrected SBL fixes (not fused).",
+            ),
+            DeclareLaunchArgument(
+                "start_ping_sonar",
+                default_value="false",
+                description=(
+                    "Start the ping sonar (no longer used). Its UART (Ports.PING_SONAR_PORT) may be given to "
+                    "the second GNSS receiver."
                 ),
             ),
             DeclareLaunchArgument(
@@ -328,8 +425,11 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "enable_water_sos",
-                default_value="false",
-                description="Launch the water speed-of-sound node.",
+                default_value="true",
+                description=(
+                    "Start water_sound_speed: one sound speed (typed or Keller temperature) for the DVL "
+                    "(written to the driver) and the SBL correction."
+                ),
             ),
             DeclareLaunchArgument(
                 "water_sos_respawn",
@@ -387,11 +487,13 @@ def generate_launch_description():
                 "ntrip_password",
                 default_value=EnvironmentVariable("NTRIP_PASSWORD", default_value=""),
             ),
+            OpaqueFunction(function=check_serial_ports),
             gnss_launch,
             ultrasonic_launch,
             # temperature_launch,
             xsens_launch,
             imu_yaw_correction_node,
+            dual_gnss_heading_node,
             calibration_monitor_node,
             heading_check_node,
             dvl_launch,
@@ -399,6 +501,7 @@ def generate_launch_description():
             usb_cam_launch,
             uwgpsg2_launch,
             water_sos_launch,
+            sbl_corrected_fix_node,
             ping_sonar_node,
             jetson_temperature_node,
             bms_launch,

@@ -115,18 +115,43 @@ Pre-EKF heading correction. Rotates `/imu/data` orientation about +Z by
 `yaw_offset_deg` and republishes on `/imu/data_corrected`, which both EKFs
 fuse. On the vehicle it is started by `config_pkg`'s `sensors.launch.py`, not by
 `ekf_localization.launch.py`; `ekf_anchored.launch.py` and the offline replay
-launches start their own instance. The heading is calibrated against the GNSS
-course via a service-triggered straight forward drive. The offset is not stored:
-after a restart of the node it is 0 again.
+launches start their own instance. The heading is calibrated by hand (service /
+start-up panel step 6), against one of two references:
+- **dual antenna** (default when available): the vehicle heading from the two GNSS
+  antennas (`/gnss/heading`, see `dual_gnss_heading`), with the vehicle still at the surface;
+- **course**: the previous method, a straight forward drive (GNSS course over ground minus
+  the crab angle).
+
+The offset is not stored: after a restart of the node it is 0 again.
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `yaw_offset_deg` | `0.0` | CCW yaw correction in degrees |
 | `input_topic` | `/imu/data` | Raw IMU input |
 | `output_topic` | `/imu/data_corrected` | Corrected IMU output |
+| `heading_source` | `auto` | `auto` = dual antenna if `/gnss/heading` is valid and fresh at the press, else course; `dual_antenna`; `course` |
+| `dual_heading_sigma_max_deg` | `3.0` | Max 1-sigma of one dual-antenna epoch |
+| `dual_heading_min_samples` | `10` | Min accepted epochs in the 10 s window (2 Hz) |
 
 **Service:** `~/calibrate_yaw_offset` (`std_srvs/Trigger`) — samples IMU yaw
-and GNSS heading over 10 s to auto-compute the offset.
+and the reference over 10 s; offset = reference − circular mean of the raw IMU yaw
+(same formula for both references). `~/calibration_result` says which reference was
+used (`heading_source`) and, for `auto`, why the dual antenna was not
+(`dual_unavailable_reason`).
+
+---
+
+### `dual_gnss_heading`
+
+Vehicle heading from the two GNSS receivers: rear antenna = receiver 1 (M.2, `ublox_dgnss`,
+`/ubx_nav_hp_pos_llh`, `/ubx_nav_pvt`, frame `gnss_link`), front antenna = receiver 2 (UART bridge,
+`gnss_bringup_pkg/ubx_serial_gnss`, `/gnss2/*`, frame `gnss_link_2`). Epochs are paired by GPS time of week;
+heading = bearing rear → front minus the baseline's yaw in `base_link` (from the two static TFs, values in
+`gnss_bringup_pkg/config/gnss_antennas.yaml`). Valid only when both receivers are RTK FIXED and the measured
+antenna distance matches the frames (± `baseline_tol_m`, 0.05 m). While the frames are blank (0.0), every epoch
+is invalid with reason "antenna frames not set". Output `/gnss/heading` (`custom_msgs/GnssHeading`: ENU yaw,
+compass heading, sigma = √(h_acc₁² + h_acc₂²) / baseline, baseline measured / expected, RTK state of both).
+Started by `config_pkg`'s `sensors.launch.py` (`start_dual_gnss_heading:=true`). Nothing in the EKF uses it.
 
 **Calibration record:** `/calibration/imu_yaw_offset` (`custom_msgs/CalibrationEvent`,
 latched): the offset in use, with the time it was set. It is published:

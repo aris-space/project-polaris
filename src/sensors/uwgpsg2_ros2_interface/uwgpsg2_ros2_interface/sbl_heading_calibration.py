@@ -11,7 +11,11 @@ the GNSS-calibrated IMU as the heading truth:
   2. Drive ONE straight forward leg. Collect gated SBL filtered (x,y) + IMU yaw until >= min_distance_m
      driven (DVL dead-reckoning) or collect_timeout_s.
   3. Fit the SBL course (PCA / total-least-squares over the topside-body-frame points).
-  4. True course from the IMU (ENU -> compass).
+  4. True course = IMU heading (ENU -> compass) - crab (crab CCW positive): the SBL track is the course over ground, so
+     sideways drift would enter 1:1 (the October tests had +3 deg). crab = atan2(v_left, v_forward) of the
+     mean DVL bottom-lock velocity over the same leg, rotated into base_link with the static TF and the
+     lever-arm sway removed (same correction as imu_yaw_correction / heading_check; the local EKF is not
+     running yet at this step, so the DVL is read directly). Without valid DVL velocity: not applied, said so.
   5. corrected_heading = true_course - sbl_course; write it to the box's static_orientation
      (GET /api/v1/config/generic, require static mode, PUT full object), wait, and verify.
 
@@ -29,6 +33,7 @@ Run:
   # compute, do not write:  --ros-args -p apply:=false
 """
 
+import sys
 import math
 import time
 
@@ -41,6 +46,13 @@ from geometry_msgs.msg import Vector3Stamped
 from sensor_msgs.msg import Imu
 from nav_msgs.msg import Odometry
 from rcl_interfaces.srv import GetParameters
+from rclpy.time import Time
+from tf2_ros import Buffer, TransformException, TransformListener
+
+try:
+    from marine_acoustic_msgs.msg import Dvl
+except ImportError:  # pragma: no cover - then no crab correction
+    Dvl = None
 
 from .sbl_heading_math import (
     norm180,
@@ -50,6 +62,9 @@ from .sbl_heading_math import (
     circular_mean_std_deg,
     fit_course,
     corrected_heading,
+    dvl_body_velocity,
+    crab_ccw_deg,
+    course_from_heading,
 )
 from .sbl_write_record import make_write_publisher, publish_write_event
 
@@ -70,9 +85,14 @@ class SblHeadingCalibration(Node):
         ).value
         self.dvl_odom_topic = p("dvl_odom_topic", "/sensors/dvl/odometry").value
         self.yaw_node = p("imu_yaw_correction_node", "/imu_yaw_correction").value
+        self.dvl_velocity_topic = p("dvl_velocity_topic", "/sensors/dvl/velocity").value
+        self.crab_correction = bool(p("crab_correction", True).value)
+        self.crab_min_speed_mps = float(p("crab_min_speed_mps", 0.05).value)
+        self.crab_max_deg = float(p("crab_max_deg", 20.0).value)
+        self.crab_min_samples = int(p("crab_min_samples", 5).value)
 
-        self.min_distance_m = float(p("min_distance_m", 3.0).value)
-        self.collect_timeout_s = float(p("collect_timeout_s", 30.0).value)
+        self.min_distance_m = float(p("min_distance_m", 20.0).value)
+        self.collect_timeout_s = float(p("collect_timeout_s", 90.0).value)
         self.std_max = float(p("std_max", 5.0).value)
         self.min_fixes = int(p("min_fixes", 8).value)
         self.min_sbl_length_m = float(p("min_sbl_length_m", 2.0).value)
@@ -95,6 +115,10 @@ class SblHeadingCalibration(Node):
         self._quality_valid = False       # latest position_valid flag
         self._dvl_pos = None              # latest DVL dead-reckoning (x,y)
         self._dvl_count = 0
+        self._yaw_rate = 0.0              # latest IMU yaw rate (rad/s) for the DVL lever-arm sway
+        self._dvl_vel = []                # body (v_forward, v_left) over ground during the leg
+        self._dvl_vel_rejected = 0
+        self._dvl_tf = None               # (q, r) of the DVL frame in base_link
 
         # collection buffers
         self._sbl_xy = []                 # gated topside-frame (x_fwd, y_right)
@@ -106,6 +130,10 @@ class SblHeadingCalibration(Node):
         self.create_subscription(Vector3Stamped, self.quality_topic, self._on_quality, 10)
         self.create_subscription(Vector3Stamped, self.sbl_topic, self._on_sbl, 10)
         self.create_subscription(Odometry, self.dvl_odom_topic, self._on_dvl, 10)
+        if Dvl is not None:
+            self.create_subscription(Dvl, self.dvl_velocity_topic, self._on_dvl_velocity, 10)
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
         # stamped record of the write (time + value), see sbl_write_record.WRITE_EVENT_TOPIC
         self._write_pub = make_write_publisher(self)
 
@@ -114,7 +142,27 @@ class SblHeadingCalibration(Node):
         q = msg.orientation
         yaw_enu = yaw_enu_from_quat(q.x, q.y, q.z, q.w)
         self._imu_yaw_deg = enu_yaw_to_compass_deg(yaw_enu)  # ENU -> compass CW from N
+        self._yaw_rate = float(msg.angular_velocity.z)
         self._imu_count += 1
+
+    def _on_dvl_velocity(self, msg):
+        """Body velocity over ground for the crab angle (valid 4-beam bottom lock only, during the leg)."""
+        if not getattr(self, "_collecting", False):
+            return
+        if not msg.beam_velocities_valid or msg.num_good_beams < 4:
+            self._dvl_vel_rejected += 1
+            return
+        if self._dvl_tf is None:
+            try:
+                t = self.tf_buffer.lookup_transform("base_link", msg.header.frame_id, Time())
+            except TransformException:
+                self._dvl_vel_rejected += 1
+                return
+            q, tr = t.transform.rotation, t.transform.translation
+            self._dvl_tf = ((q.x, q.y, q.z, q.w), (tr.x, tr.y, tr.z))
+        v = msg.velocity
+        self._dvl_vel.append(dvl_body_velocity((v.x, v.y, v.z), self._dvl_tf[0], self._dvl_tf[1],
+                                               self._yaw_rate))
 
     def _on_quality(self, msg):
         # driver packs: vector.x = acoustic std [m] (-1 unknown), vector.y = 1 if position_valid
@@ -246,6 +294,7 @@ class SblHeadingCalibration(Node):
             ok = False
 
         if not ok:
+            self.aborted = True
             print("\nABORT: pre-checks failed "
                   "(if GNSS-related: calibration failed due to uncalibrated GNSS).\n")
             return
@@ -255,6 +304,8 @@ class SblHeadingCalibration(Node):
               f"{self.min_distance_m:.1f} m or {self.collect_timeout_s:.0f} s...")
         self._sbl_xy.clear()
         self._leg_yaw_deg.clear()
+        self._dvl_vel.clear()
+        self._dvl_vel_rejected = 0
         self._last_sbl_xy = None
         self._collecting = True
         start_xy = self._dvl_pos
@@ -287,13 +338,16 @@ class SblHeadingCalibration(Node):
 
         print("Result:")
         print(f"  SBL course (topside frame) = {sbl_course:6.1f} deg")
-        print(f"  true course (IMU)          = {true_course:6.1f} deg")
+        print(f"  IMU heading (leg mean)     = {quality['heading']:6.1f} deg")
+        print(f"  crab                       : {quality['crab_info']}")
+        print(f"  true course (heading-crab) = {true_course:6.1f} deg")
         print(f"  corrected heading (target) = {theta_correct:6.1f} deg")
         print(f"  quality: fixes={quality['n']} length={quality['length']:.1f} m "
               f"straightness={quality['ratio']:.3f} yaw_sigma={quality['yaw_sigma']:.1f} deg")
 
         qbad = self._quality_reasons(quality)
         if qbad:
+            self.aborted = True
             print(f"\nABORT: leg quality insufficient ({'; '.join(qbad)}).\n")
             return
 
@@ -303,13 +357,38 @@ class SblHeadingCalibration(Node):
     def _compute_heading(self):
         n = len(self._sbl_xy)
         if n < 2:
+            self.aborted = True
             print("ABORT: no SBL fixes collected (position invalid / box not pinging).\n")
             return None
         gamma, length, ratio = fit_course(self._sbl_xy)
-        true_course, yaw_sigma = circular_mean_std_deg(self._leg_yaw_deg)
+        heading, yaw_sigma = circular_mean_std_deg(self._leg_yaw_deg)
+        crab, crab_info, crab_ok = self._crab()
+        true_course = course_from_heading(heading, crab) if crab is not None else heading
         theta_correct = corrected_heading(true_course, gamma)
-        quality = {"n": n, "length": length, "ratio": ratio, "yaw_sigma": yaw_sigma}
+        quality = {"n": n, "length": length, "ratio": ratio, "yaw_sigma": yaw_sigma, "heading": heading,
+                   "crab": crab, "crab_info": crab_info, "crab_ok": crab_ok}
         return gamma, true_course, theta_correct, quality
+
+    def _crab(self):
+        """(crab_ccw_deg or None, text, ok). ok=False only for a crab too large to trust (leg rejected)."""
+        if not self.crab_correction:
+            return None, "not applied (crab_correction:=false)", True
+        if Dvl is None:
+            return None, "NOT applied (marine_acoustic_msgs not available)", True
+        n = len(self._dvl_vel)
+        if n < self.crab_min_samples:
+            return None, (f"NOT applied (only {n} valid DVL velocities, {self._dvl_vel_rejected} rejected: "
+                          "no bottom lock / no DVL TF?)"), True
+        vf = sum(v[0] for v in self._dvl_vel) / n
+        vl = sum(v[1] for v in self._dvl_vel) / n
+        speed = math.hypot(vf, vl)
+        if speed < self.crab_min_speed_mps:
+            return None, f"NOT applied (DVL speed {speed:.2f} m/s < {self.crab_min_speed_mps})", True
+        crab = crab_ccw_deg(vf, vl)
+        text = f"{crab:+.1f} deg (CCW +, from {n} DVL velocities, body v {vf:+.2f} / {vl:+.2f} m/s)"
+        if abs(crab) > self.crab_max_deg:
+            return crab, text + f" > crab_max_deg {self.crab_max_deg:.0f}: drive straight FORWARD", False
+        return crab, text, True
 
     def _quality_reasons(self, q):
         bad = []
@@ -321,20 +400,25 @@ class SblHeadingCalibration(Node):
             bad.append(f"not straight (ratio {q['ratio']:.2f} > {self.straightness_ratio_max})")
         if q["yaw_sigma"] > self.yaw_std_max_deg:
             bad.append(f"IMU yaw unstable ({q['yaw_sigma']:.1f} deg > {self.yaw_std_max_deg})")
+        if not q.get("crab_ok", True):
+            bad.append(f"crab {q['crab']:+.1f} deg too large (> {self.crab_max_deg:.0f})")
         return bad
 
     def _write_and_verify(self, theta_correct):
         cfg = self._get_json(self.heading_endpoint)
         if not isinstance(cfg, dict):
+            self.aborted = True
             print(f"\nABORT: could not GET {self.heading_endpoint}.\n")
             return
         if self.heading_key not in cfg:
+            self.aborted = True
             print(f"\nABORT: '{self.heading_key}' not in {self.heading_endpoint}. "
                   f"Full config for inspection:\n{cfg}\n")
             return
 
         gps, comp = cfg.get("gps"), cfg.get("compass")
         if self.require_static_mode and not (gps == "static" and comp == "static"):
+            self.aborted = True
             print(f"\nABORT: topside not in static mode (gps={gps!r}, compass={comp!r}). "
                   "Set GPS & Compass to 'Static' in the GUI, then re-run.\n")
             return
@@ -391,6 +475,9 @@ def main(args=None):
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
+    # Non-zero exit on ABORT so the start-up panel does not show "finished cleanly".
+    if getattr(node, "aborted", False):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ install(
   PROGRAMS
   scripts/odom_to_tf.py
   scripts/current_vector_node.py
+  scripts/clock_throttle.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

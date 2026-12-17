@@ -6,6 +6,7 @@ from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition, UnlessCondition  # noqa: F401
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -183,7 +184,9 @@ def generate_launch_description():
             "navsat_params_file": LaunchConfiguration("navsat_params_file"),
             "global_ekf_params_file": LaunchConfiguration("global_params_file"),
             "use_global_ekf": LaunchConfiguration("use_global_ekf"),
-            "sbl_mode": LaunchConfiguration("sbl_mode"),
+            # value_type=str: launch parses parameter strings as YAML, so the default 'off' became the bool False
+            # and the watchdog died at start ("expecting type STRING") -> no global EKF (found 2026-12-02).
+            "sbl_mode": ParameterValue(LaunchConfiguration("sbl_mode"), value_type=str),
             # CRITICAL: the watchdog reads use_sim_time at __init__ to decide
             # whether to forward use_sim_time:=true to its spawned subprocess
             # (navsat_global_ekf.launch.py). It also uses self.get_clock() to

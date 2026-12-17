@@ -42,6 +42,8 @@ struct flags_t
       l_t alm_avail : 1;
       l_t ano_avail : 1;
       l_t aop_avail : 1;
+      u1_t reserved_15 : 1;  // bit 15 reserved (u-blox spec); without it every
+                             // correction flag below was read one bit too low
       l_t sbas_corr_used : 1;
       l_t rtcm_corr_used : 1;
       l_t slas_corr_used : 1;

@@ -5,9 +5,12 @@ sbl_position_calibration:
     waterlinked_url: 'http://192.168.194.94'
     source: 'gnss'                 # gnss | simulated
 
-    fix_topic: '/fix'                          # sensor_msgs/NavSatFix (vehicle RTK lat/lon, deg)
-    pvt_topic: '/ubx_nav_pvt'                  # UBXNavPVT (carr_soln, gnss_fix_ok)
-    hpposllh_topic: '/ubx_nav_hp_pos_llh'      # UBXNavHPPosLLH (h_acc, 0.1 mm units)
+    # RAW rear receiver (receiver 1), i.e. the REAR ANTENNA position: the procedure puts that antenna over the
+    # topside unit. The un-namespaced /fix is the gnss_selector output, moved to base_link (and possibly the
+    # front receiver), so it must not be used here.
+    fix_topic: '/gnss1/fix'                          # sensor_msgs/NavSatFix (rear antenna RTK lat/lon, deg)
+    pvt_topic: '/gnss1/ubx_nav_pvt'                  # UBXNavPVT (carr_soln, gnss_fix_ok)
+    hpposllh_topic: '/gnss1/ubx_nav_hp_pos_llh'      # UBXNavHPPosLLH (h_acc, 0.1 mm units)
 
     require_rtk_fixed: true        # true = carr_soln FIXED only; false = accept FLOAT+
     h_acc_max_m: 0.50             # horizontal-accuracy gate (matches stack)

@@ -23,9 +23,12 @@ class SubConfig:
 
 
 class Ports:
-    FRONT_ULTRASONIC_PORT = "/dev/uart_port_1"
     PING_SONAR_PORT = "/dev/uart_port_2"
     TOP_ULTRASONIC_PORT = "/dev/uart_port_3"
+    # Second GNSS receiver (front antenna) on the UART-to-USB bridge: port 2 (Gleb 2026-12-02). The front
+    # ultrasonic that used this UART is removed completely. NOTE: PING_SONAR_PORT above also says port 2 (the
+    # ping sonar is no longer used and off by default); sensors.launch.py refuses to start if both are enabled.
+    GNSS2_PORT = "/dev/uart_port_2"
     ARDUINO_PORT = "/dev/arduino_nano"
     USB_CAM_FRONT_PORT = "/dev/cam_front"
     USB_CAM_TUBE_PORT = "/dev/cam_tube"

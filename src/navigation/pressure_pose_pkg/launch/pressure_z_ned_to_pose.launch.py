@@ -45,11 +45,11 @@ def generate_launch_description():
                 name="static_tf_base_to_bluerobotics_pressure",
                 arguments=[
                     "--x",
-                    "0.5086",
+                    "0.47706",   # CAD 2026-12-10 (Onshape BASE_LINK of Origin); was 0.5086, -0.035, -0.039
                     "--y",
-                    "-0.035",
+                    "-0.0353",
                     "--z",
-                    "-0.039",
+                    "0.040",   # CAD: 4 cm ABOVE base_link (old value had it 3.9 cm below)
                     "--roll",
                     "0.0",
                     "--pitch",

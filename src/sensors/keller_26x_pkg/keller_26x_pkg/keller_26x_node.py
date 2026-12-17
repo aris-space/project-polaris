@@ -233,6 +233,14 @@ class Keller26xNode(Node):
 
     def timer_callback(self):
         p1_bar = self.measure_p1()
+        if not isinstance(p1_bar, (int, float)) or not math.isfinite(p1_bar):
+            # The sensor returned inf for up to 3.4 s while the thrusters ran (check_system_01, 2026-12-08).
+            # Skip it: never publish it, never take it as the surface offset.
+            self._invalid_p_count = getattr(self, "_invalid_p_count", 0) + 1
+            if self._invalid_p_count in (1, 20) or self._invalid_p_count % 200 == 0:
+                self.get_logger().warning(
+                    f"Keller pressure reading not finite ({p1_bar!r}), skipped ({self._invalid_p_count} so far)")
+            return
         self.p1_gauge_raw_pa = p1_bar * 100000.0
         self._latest_gauge_raw_pa = self.p1_gauge_raw_pa
 
@@ -274,8 +282,8 @@ class Keller26xNode(Node):
                     f"Water temperature read returned unexpected type {type(reading).__name__} — skipping publish"
                 )
                 return
-            if math.isnan(reading):
-                self.get_logger().warning("Water temperature reading is NaN — skipping publish")
+            if not math.isfinite(reading):
+                self.get_logger().warning(f"Water temperature reading not finite ({reading}) — skipping publish")
                 return
         except Exception as exc:
             self.get_logger().warning(f"Failed to read water temperature: {exc}")
