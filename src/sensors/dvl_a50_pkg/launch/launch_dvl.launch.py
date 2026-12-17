@@ -120,11 +120,11 @@ def _launch_setup(context, *args, **kwargs):
         name="static_tf_base_to_dvl",
         arguments=[
             "--x",
-            "0.7216",
+            "0.67396",   # CAD 2026-12-10 (Onshape BASE_LINK of Origin); was 0.7216
             "--y",
-            "-0.000243",
+            "-0.0006",
             "--z",
-            "-0.075",
+            "-0.0731",
             "--roll",
             "3.141592653589793",
             "--pitch",
@@ -167,6 +167,9 @@ def _launch_setup(context, *args, **kwargs):
                 "max_acceleration": 2.0,
                 "max_velocity_jump_limit": 1.0,
                 "jump_reaccept_samples": 5,
+                # True / DVL speed: the A50 read ~2 % slow at the lake 2026-12-11/12 (RTK, sound speed set
+                # correctly). One value until a test shows it varies (odometry_covariance_node.py).
+                "velocity_scale": 1.02,
             }
         ],
         output="screen",

@@ -18,12 +18,12 @@ setup(
     zip_safe=True,
     maintainer="Gleb Platonov",
     maintainer_email="gleb.platonov@aris-space.ch",
-    description="On-demand speed-of-sound computation for fresh-water DVL and SBL calibration.",
+    description="Water sound speed (typed or Keller temperature) for the DVL and the SBL correction.",
     license="Apache-2.0",
     extras_require={"test": ["pytest"]},
     entry_points={
         "console_scripts": [
-            "water_sos_node = water_properties_pkg.water_sos_node:main",
+            "water_sound_speed = water_properties_pkg.water_sound_speed:main",
         ]
     },
 )

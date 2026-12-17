@@ -55,8 +55,12 @@ from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from std_msgs.msg import Float32
 from std_srvs.srv import Trigger
 from mavros_msgs.msg import State
-from ublox_ubx_msgs.msg import UBXNavHPPosLLH
+from ublox_ubx_msgs.msg import UBXNavHPPosLLH, UBXNavPVT
 from custom_msgs.msg import Distance
+try:  # DVL message package (built with the DVL driver); without it the DVL row is skipped
+    from marine_acoustic_msgs.msg import Dvl
+except ImportError:  # pragma: no cover
+    Dvl = None
 from rcl_interfaces.srv import SetParameters
 from rcl_interfaces.msg import Parameter, ParameterValue, ParameterType
 
@@ -78,6 +82,9 @@ DIAGNOSTIC_NAME = "Health Check"
 
 # h_acc field is uint32 in 0.1 mm units. 10 m == 100_000 raw.
 H_ACC_MAX_RAW = 100_000
+# Each receiver sends NAV-PVT at 2 Hz (CFG_RATE_MEAS 500 ms).
+GNSS_RX_MIN_RATE_HZ = 1.0
+CARR_SOLN_NAMES = {0: "no RTK", 1: "RTK float", 2: "RTK fixed"}
 
 # Device presence checks: (display name, /dev symlink)
 DEVICE_CHECKS: List[Tuple[str, str]] = [
@@ -97,6 +104,8 @@ ICE_MEASUREMENT_TOPIC = "/ping_sonar/distance"
 #   kind = "rate_band"  -> threshold is (lo, hi) tuple in Hz
 #   kind = "received"   -> threshold ignored, just need >=1 msg
 #   kind = "h_acc"      -> threshold is max raw h_acc value
+#   kind = "min_rate_in_water" -> like min_rate, but too few messages is only a WARN: the
+#                          sensor reports nothing out of the water (e.g. DVL acoustics off)
 TOPIC_CHECKS: List[Tuple[str, str, Any, str, Any]] = [
     ("IMU", "/imu/data", Imu, "min_rate", 50.0),
     ("Pixhawk heartbeat", "/pixhawk/heartbeat", State, "rate_band", (0.5, 2.0)),
@@ -109,7 +118,9 @@ TOPIC_CHECKS: List[Tuple[str, str, Any, str, Any]] = [
         10.0,
     ),
     ("SBL waterlinked", "/waterlinked_ugps/navsatfix", NavSatFix, "min_rate", 1.0),
-    # ("Ultrasonic front", "/front/ultrasonic/distance", Float32, "min_rate", 5.0),
+    # DVL velocity reports (~4-10 Hz in water); none in air (acoustics off) -> WARN only.
+    *([("DVL", "/sensors/dvl/velocity", Dvl, "min_rate_in_water", 2.0)] if Dvl is not None else []),
+    # Front ultrasonic removed 2026-12-02 (its UART carries the second GNSS receiver).
     ("Ultrasonic top", "/top/ultrasonic/distance", Float32, "min_rate", 5.0),
     ("Camera front info", "/front/camera/camera_info", CameraInfo, "received", None),
     (
@@ -135,6 +146,11 @@ TOPIC_CHECKS: List[Tuple[str, str, Any, str, Any]] = [
         "h_acc",
         H_ACC_MAX_RAW,
     ),
+    # Both receivers separately (the rows above see only the one gnss_selector has chosen):
+    # rear = receiver 1 (M.2 USB, ublox_dgnss, /gnss1), front = receiver 2 (UART bridge port 2, /gnss2).
+    # FAIL = silent / too slow; WARN = alive but not RTK FIXED (normal before step 3).
+    ("GNSS rear (rx1)", "/gnss1/ubx_nav_pvt", UBXNavPVT, "gnss_rx", GNSS_RX_MIN_RATE_HZ),
+    ("GNSS front (rx2)", "/gnss2/ubx_nav_pvt", UBXNavPVT, "gnss_rx", GNSS_RX_MIN_RATE_HZ),
 ]
 
 # Checks reported as one sensor in the service message and diagnostics:
@@ -380,6 +396,12 @@ def evaluate(mon: TopicMonitor, window_sec: float) -> Tuple[str, str]:
             return "OK", f"{rate:5.1f} Hz   (min {thr:g})"
         return "FAIL", f"{rate:5.1f} Hz   (min {thr:g})"
 
+    if mon.check_kind == "min_rate_in_water":
+        thr = mon.threshold
+        if rate >= thr:
+            return "OK", f"{rate:5.1f} Hz   (min {thr:g})"
+        return "WARN", (f"{rate:5.1f} Hz   (min {thr:g} in water; none in air / acoustics off)")
+
     if mon.check_kind == "rate_band":
         lo, hi = mon.threshold
         if n == 0:
@@ -398,6 +420,17 @@ def evaluate(mon: TopicMonitor, window_sec: float) -> Tuple[str, str]:
         if h_acc_raw <= mon.threshold:
             return "OK", detail
         return "WARN", detail
+
+    if mon.check_kind == "gnss_rx":
+        thr = mon.threshold
+        if n == 0 or mon.last_msg is None:
+            return "FAIL", "no messages (receiver silent / driver not running)"
+        if rate < thr:
+            return "FAIL", f"{rate:5.1f} Hz   (min {thr:g})"
+        carr = int(getattr(getattr(mon.last_msg, "carr_soln", None), "status", 0))
+        sats = int(getattr(mon.last_msg, "num_sv", 0))
+        detail = f"{rate:5.1f} Hz, {CARR_SOLN_NAMES.get(carr, f'carr {carr}')}, {sats} sats"
+        return ("OK" if carr == 2 else "WARN"), detail
 
     return "WARN", f"unknown check kind: {mon.check_kind}"
 

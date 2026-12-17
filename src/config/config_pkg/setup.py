@@ -31,6 +31,7 @@ setup(
             'mavlink_debugger = config_pkg.mavlink_debugger:main',
             'recorder_controller = config_pkg.recorder_controller:main',
             'health_check = config_pkg.health_check:main',
+            'startup_manager = config_pkg.startup_manager:main',
         ],
     },
 )

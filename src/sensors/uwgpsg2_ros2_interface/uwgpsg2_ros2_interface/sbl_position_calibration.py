@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Calibrate the Waterlinked topside POSITION from the vehicle's GNSS RTK (thesis).
 
-Procedure: manually heave the vehicle so its GNSS antenna is directly above the topside, then run this.
+Procedure: manually heave the vehicle so its REAR GNSS antenna (receiver 1, /gnss1/*) is directly above the
+topside, then run this. It reads that receiver's raw antenna position, not /fix (the gnss_selector output, moved to
+base_link and possibly from the front receiver).
 It reads the vehicle's RTK lat/lon, writes it to the box as the topside static position
 (config/generic.static_lat/static_lon, static mode), and verifies via /position/master.
 
@@ -16,6 +18,7 @@ Run:
     ros2 run uwgpsg2_ros2_interface sbl_position_calibration
 """
 
+import sys
 import time
 
 import requests
@@ -39,9 +42,9 @@ class SblPositionCalibration(Node):
         p = self.declare_parameter
         self.url = p("waterlinked_url", "http://192.168.194.94").value.rstrip("/")
         self.source = str(p("source", "gnss").value).lower()
-        self.fix_topic = p("fix_topic", "/fix").value
-        self.pvt_topic = p("pvt_topic", "/ubx_nav_pvt").value
-        self.hpposllh_topic = p("hpposllh_topic", "/ubx_nav_hp_pos_llh").value
+        self.fix_topic = p("fix_topic", "/gnss1/fix").value
+        self.pvt_topic = p("pvt_topic", "/gnss1/ubx_nav_pvt").value
+        self.hpposllh_topic = p("hpposllh_topic", "/gnss1/ubx_nav_hp_pos_llh").value
 
         self.require_rtk_fixed = bool(p("require_rtk_fixed", True).value)
         self.h_acc_max_m = float(p("h_acc_max_m", 0.50).value)
@@ -184,6 +187,7 @@ class SblPositionCalibration(Node):
         else:
             print(f"  [OK] RTK gate satisfied")
         if not ok:
+            self.aborted = True
             print("\nABORT: GNSS RTK not ready.\n")
             return None
 
@@ -203,12 +207,14 @@ class SblPositionCalibration(Node):
 
         n = len(self._samples)
         if n < self.min_fixes:
+            self.aborted = True
             print(f"\nABORT: only {n} RTK fixes (< {self.min_fixes}); need a steadier RTK lock.\n")
             return None
         center = mean_latlon(self._samples)
         spread = max_spread_m(self._samples, center)
         print(f"\ntopside position: {center[0]:.7f}, {center[1]:.7f}  (spread {spread:.2f} m, {n} fixes)")
         if spread > self.max_spread_m:
+            self.aborted = True
             print(f"\nABORT: fixes too scattered (spread {spread:.2f} m > {self.max_spread_m} m).\n")
             return None
         return center
@@ -216,14 +222,17 @@ class SblPositionCalibration(Node):
     def _write_and_verify(self, target):
         cfg = self._get(self.endpoint)
         if not isinstance(cfg, dict):
+            self.aborted = True
             print(f"\nABORT: could not GET {self.endpoint}.\n")
             return
         gps, comp = cfg.get("gps"), cfg.get("compass")
         if self.require_static_mode and not (gps == "static" and comp == "static"):
+            self.aborted = True
             print(f"\nABORT: topside not in static mode (gps={gps!r}, compass={comp!r}). "
                   "Set GPS & Compass to 'Static' in the GUI, then re-run.\n")
             return
         if self.lat_key not in cfg or self.lon_key not in cfg:
+            self.aborted = True
             print(f"\nABORT: '{self.lat_key}'/'{self.lon_key}' not in {self.endpoint}. "
                   f"Full config:\n  {cfg}\n")
             return
@@ -272,6 +281,9 @@ def main(args=None):
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
+    # Non-zero exit on ABORT so the start-up panel does not show "finished cleanly".
+    if getattr(node, "aborted", False):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

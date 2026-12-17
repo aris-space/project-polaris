@@ -11,10 +11,10 @@
 #   ros2 param set /mission_waypoints_publisher mission_csv <path>
 # e.g. a captured single-waypoint .json (from capture_waypoint) for pool tests.
 #
-# Default: the SBL range-sweep line for the pool/lake trial. SHORT line (3..15 m) for the
-# 20 m cable; the long-cable line is sbl_line_goldbach.csv (10..50 m).
-# Sim under-ice mission: sim_ice_square.csv.
+# Default: the SBL range-sweep line sbl_line_goldbach.csv (stations 10..50 m + off-axis waypoints;
+# start-up panel step 12 "go to waypoint 1-9" uses its numbering). The short 3..15 m line was removed
+# 2026-12-16. Pool: pool_mission.csv. Sim under-ice mission: sim_ice_square.csv.
 
 /**:
   ros__parameters:
-    mission_csv: "sbl_line_goldbach_short.csv"
+    mission_csv: "sbl_line_goldbach.csv"

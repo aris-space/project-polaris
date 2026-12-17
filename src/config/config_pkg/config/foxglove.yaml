@@ -7,7 +7,9 @@ foxglove_bridge:
       - connectionGraph
       - assets
       - services
-      - parameters
-      - parametersSubscribe
+    # NO parameters / parametersSubscribe: with them the Foxglove app requests ALL parameters of ALL nodes every
+    # 15 s, and this bridge version (foxglove-sdk 42518ec) answers synchronously inside the websocket callback
+    # (up to 5 s per request) -> joystick (/joy_controller) and panel commands stalled 5-8 s every 15 s
+    # (check_system_01, 2026-12-08). Fixed upstream 2026-05-23 (#1267); re-enable only after a bridge update.
     send_buffer_limit: 10000000
     use_compression: false

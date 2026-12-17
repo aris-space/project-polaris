@@ -65,11 +65,36 @@ def _wait_for_active(executor, node) -> bool:
     return False
 
 
+def _already_active(executor, node) -> bool:
+    """True if /waypoint_follower (last node of the bringup) is already ACTIVE.
+
+    A second STARTUP on an active stack is refused by lifecycle_manager ("Unable to start transition 1 from
+    current state active") and looked like a failed activation in the start-up panel (2026-12-08).
+    """
+    client = node.create_client(GetState, '/waypoint_follower/get_state')
+    try:
+        if not client.wait_for_service(timeout_sec=3.0):
+            return False
+        future = client.call_async(GetState.Request())
+        executor.spin_until_future_complete(future, timeout_sec=5.0)
+        if not future.done() or future.result() is None:
+            return False
+        return future.result().current_state.id == State.PRIMARY_STATE_ACTIVE
+    finally:
+        node.destroy_client(client)
+
+
 def main():
     rclpy.init()
     node = rclpy.create_node('nav2_activate')
     executor = SingleThreadedExecutor()
     executor.add_node(node)
+
+    if _already_active(executor, node):
+        print('Nav2 is already active - nothing to do (safe to send missions).')
+        node.destroy_node()
+        rclpy.shutdown()
+        sys.exit(0)
 
     client = node.create_client(ManageLifecycleNodes, _SERVICE)
     print(f'Waiting for {_SERVICE}...')

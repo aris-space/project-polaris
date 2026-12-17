@@ -53,6 +53,7 @@ import threading
 import time
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import Empty
 
@@ -317,7 +318,7 @@ def main(args=None) -> None:
     node = CalibrationMonitor()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):  # Ctrl+C / SIGINT from the launch
         pass
     finally:
         node.destroy_node()

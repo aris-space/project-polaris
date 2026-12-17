@@ -140,3 +140,25 @@ rosdep install --from-paths src/autonomy --ignore-src -r -y
 colcon build --packages-up-to autonomy_bringup_pkg orca_nav2 --symlink-install
 source install/setup.bash
 ```
+## Start-up from Foxglove (`base.launch.py` + `startup_manager`)
+
+The container starts the **base** by itself after its build (`docker-compose.yaml` command; `START_BASE=0` turns it off):
+`foxglove_bridge` + `startup_manager`. Everything else is started from the Foxglove panel **"Start-up (POLARIS)"**
+(`top_station/Foxglove-extensions/Startup-POLARIS`, build with `npm install && npm run package`, drag the `.foxe`
+onto Foxglove).
+
+- The steps, buttons, hints and their commands are in `config/startup_steps.yaml`: bag, start system (+ health check),
+  gyro bias, RTK, SBL topside position, DVL in water, heading calibration, SBL topside heading, SBL go/no-go, EKF,
+  heading check + external nav, Nav2, mission. Change order and texts there; the panel needs no rebuild.
+- `startup_manager` runs each button's command in its own process group (Stop = SIGINT → SIGTERM → SIGKILL), logs to
+  `recordings/startup_logs/<date>/`, and publishes `/startup/state` (JSON, latched, 1 Hz) with a readiness light per
+  check. Button presses arrive on `/startup/command` (JSON).
+- A step whose prerequisites are not ready shows "waiting for …"; its buttons still run after a confirmation.
+- `start_system.launch.py start_foxglove:=false` is what the panel starts, because the bridge already runs from the base.
+  Started by hand without the base, the default `start_foxglove:=true` keeps today's behaviour.
+
+```bash
+ros2 launch config_pkg base.launch.py                       # by hand (normally the container does it)
+ros2 topic echo /startup/state --once                       # what the panel shows
+ros2 topic pub --once /startup/command std_msgs/msg/String '{data: "{\"step\":\"bag\",\"action\":\"start\",\"args\":{\"bag_name\":\"test_01\"}}"}'
+```

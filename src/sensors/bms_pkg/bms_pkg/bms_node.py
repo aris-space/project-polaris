@@ -79,6 +79,9 @@ class BMSNode(Node):
         if self._silent_count:
             self.get_logger().info(f"BMS answers again on {self.port} after {self._silent_count} silent reads")
             self._silent_count = 0
+        if self._silent_count:
+            self.get_logger().info(f"BMS answers again on {self.port} after {self._silent_count} silent reads")
+            self._silent_count = 0
 
         voltage = float(soc.get("total_voltage", 0.0))
         current = float(soc.get("current", 0.0))

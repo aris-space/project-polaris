@@ -35,6 +35,7 @@ setup(
             "imu_yaw_correction = ekf_localization_pkg.imu_yaw_correction:main",
             "calibration_monitor = ekf_localization_pkg.calibration_monitor:main",
             "heading_check = ekf_localization_pkg.heading_check:main",
+            "dual_gnss_heading = ekf_localization_pkg.dual_gnss_heading:main",
             "ekf_ready = ekf_localization_pkg.ekf_ready:main",
             "ekf_offline_diagnostic = ekf_localization_pkg.ekf_offline_diagnostic:main",
             "thruster_velocity_estimator = ekf_localization_pkg.thruster_velocity_estimator:main",
@@ -44,6 +45,7 @@ setup(
             "topic_rate_probe = ekf_localization_pkg.topic_rate_probe:main",
             "tf_rate_probe = ekf_localization_pkg.tf_rate_probe:main",
             "sbl_position_filter = ekf_localization_pkg.sbl_position_filter:main",
+            "sbl_corrected_fix = ekf_localization_pkg.sbl_corrected_fix:main",
         ],
     },
 )

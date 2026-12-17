@@ -29,7 +29,7 @@ def generate_launch_description():
                 "datum_yaml",
                 description=(
                     "Path to a one-shot YAML providing "
-                    "datum: [lat, lon, alt] for navsat_transform_node."
+                    "datum: [lat, lon, yaw=0.0] for navsat_transform_node (3rd value is YAW, not altitude)."
                 ),
             ),
             DeclareLaunchArgument(
@@ -183,7 +183,7 @@ def generate_launch_description():
                         name="navsat_transform_node",
                         output="screen",
                         # Base config loaded first; datum_yaml loaded second so its
-                        # datum: [lat, lon, alt] entry overrides any placeholder in the base.
+                        # datum: [lat, lon, 0.0] entry (3rd = yaw in rad) overrides any placeholder in the base.
                         parameters=[
                             LaunchConfiguration("navsat_params_file"),
                             LaunchConfiguration("datum_yaml"),

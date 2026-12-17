@@ -762,3 +762,20 @@ class FixedPolarModel:
     def cov(self, rho: float, theta: float) -> np.ndarray:
         r = rot2(theta)
         return r @ np.diag([self.s_r ** 2, self.s_t ** 2]) @ r.T
+
+
+def lever_from_mount_msg(data: str):
+    """(mount name, lever arm np.array(3)) from a /sbl/mount payload (uwgpsg2_ros2_interface/sbl_mount).
+
+    JSON {"mount": "top"|"bottom", "lever_arm_m": [x, y, z]} (base_link -> sbl_link, FLU, m).
+    Raises ValueError if the payload is malformed or not finite.
+    """
+    import json
+    d = json.loads(data)
+    arm = d.get("lever_arm_m")
+    if not isinstance(arm, (list, tuple)) or len(arm) != 3:
+        raise ValueError(f"bad lever_arm_m in /sbl/mount: {arm!r}")
+    v = np.array([float(a) for a in arm], dtype=float)
+    if not np.all(np.isfinite(v)):
+        raise ValueError(f"non-finite lever_arm_m in /sbl/mount: {arm!r}")
+    return str(d.get("mount", "")), v

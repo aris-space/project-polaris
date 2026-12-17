@@ -17,6 +17,7 @@ Run:
     ros2 run uwgpsg2_ros2_interface sbl_heading_set --ros-args -p heading_deg:=123.4
 """
 
+import sys
 import time
 
 import requests
@@ -72,6 +73,7 @@ class SblHeadingSet(Node):
         cfg = self._get(self.endpoint)
         master = self._get("/api/v1/position/master")
         if not isinstance(cfg, dict):
+            self.aborted = True
             print(f"\nABORT: could not GET {self.endpoint} (box not reachable?).\n")
             return
         print(f"GET {self.endpoint}:")
@@ -89,11 +91,13 @@ class SblHeadingSet(Node):
             return
 
         if self.key not in cfg:
+            self.aborted = True
             print(f"\nABORT: '{self.key}' missing from {self.endpoint}; not writing.\n")
             return
 
         gps, comp = cfg.get("gps"), cfg.get("compass")
         if self.require_static_mode and not (gps == "static" and comp == "static"):
+            self.aborted = True
             print(f"\nABORT: box not in static mode (gps={gps!r}, compass={comp!r}). "
                   "Set GPS & Compass to 'Static' in the GUI, then retry.\n")
             return
@@ -137,6 +141,9 @@ def main(args=None):
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
+    # Non-zero exit on ABORT so the start-up panel does not show "finished cleanly".
+    if getattr(node, "aborted", False):
+        sys.exit(1)
 
 
 if __name__ == "__main__":
