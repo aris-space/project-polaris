@@ -40,8 +40,8 @@ committed in this directory).
  orca_sim_sensors: synthetic DVL, IMU, GNSS, SBL on the vehicle's raw topics + sensor TFs
  vehicle converters: odometry_covariance_node, imu_yaw_correction, pressure_z_ned_to_pose,
                    SBL translator + selector                            (always)
- odom_to_tf:     /odom → TF odom→base_link + /odometry/filtered/local   (ground_truth:=True)
- static TF:      map→odom                                                (ground_truth:=True)
+ odom_to_tf:     /odom → TF odom→base_link + /odometry/filtered/local,
+                 identity map→odom with the same stamp                  (ground_truth:=True)
  ekf_localization.launch.py: ekf_local, gnss_datum_watchdog → navsat + ekf_global,
                  ekf_truth_error                                         (ground_truth:=False)
  autonomy.launch.py (after 5 s): Nav2, BT navigator, mission loader, arm watchdog

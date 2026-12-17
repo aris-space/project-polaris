@@ -19,7 +19,7 @@ connection URLs (see mavlink_bridge/connection.py).
 ground_truth:=True (Phase 2 default)
     Gazebo odometry stands in for the local EKF: odom_to_tf publishes TF
     odom->base_link and republishes the odometry on /odometry/filtered/local,
-    and a static map->odom replaces the global EKF. Everything downstream of the
+    and an identity map->odom (same stamp) replaces the global EKF. Everything downstream of the
     EKF on the vehicle runs unchanged: Nav2 (odom_topic) and ros2_receiver, which
     forwards /odometry/filtered/local to ArduSub as MAVLink ODOMETRY (external
     nav, see cfg/sub.parm EK3_SRC1_*).
@@ -196,20 +196,16 @@ def generate_launch_description():
                 'parent_frame_id': 'odom',
                 'child_frame_id': 'base_link',
                 'republish_topic': '/odometry/filtered/local',
+                # ... and for ekf_global: identity map->odom, stamped like the odometry. Not a
+                # static TF: PurePursuitController3D refuses a map->odom older than
+                # transform_tolerance, and a static one's stamp is frozen at startup.
+                'map_frame_id': 'map',
                 'use_sim_time': True,
             }],
             output='screen',
             condition=IfCondition(ground_truth),
         ),
-        # ... and for ekf_global (map->odom). With ground_truth:=False the EKFs own both.
-        Node(
-            package='tf2_ros',
-            executable='static_transform_publisher',
-            arguments=['--frame-id', 'map', '--child-frame-id', 'odom'],
-            parameters=[{'use_sim_time': True}],
-            output='screen',
-            condition=IfCondition(ground_truth),
-        ),
+        # With ground_truth:=False the EKFs own odom->base_link and map->odom instead.
 
         # Synthetic DVL / IMU / GNSS / SBL on the vehicle's raw topics, + sensor mount TFs.
         IncludeLaunchDescription(
