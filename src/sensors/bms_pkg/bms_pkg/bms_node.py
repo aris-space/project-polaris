@@ -8,8 +8,9 @@ from rcl_interfaces.msg import SetParametersResult
 DEFAULT_THRESHOLDS = {
     "battery_warn_current": -20.0,
     "battery_error_current": -30.0,
-    "battery_warn_voltage": 14.0,
-    "battery_error_voltage": 13.0,
+    # 6S pack, undervoltage cutoff at 21 V (3.5 V/cell)
+    "battery_warn_voltage": 22.0,
+    "battery_error_voltage": 21.5,
     "battery_warn_soc": 40.0,
     "battery_error_soc": 20.0,
 }
@@ -25,9 +26,15 @@ class BMSNode(Node):
 
         self.add_on_set_parameters_callback(self._on_param_change)
 
-        self.bms = DalyBMS()
-        self.bms.connect("/dev/uart_port_4")
-        self.get_logger().info("BMS node connected")
+        # Daly BMS over RS485 (USB adapter). Address 4 = RS485/USB, 8 = UART/Bluetooth.
+        # For now the BMS uses the Keller sensor's RS485 adapter (FT232R A50285BI -> /dev/keller).
+        self.declare_parameter("port", "/dev/keller")
+        self.declare_parameter("address", 4)
+        self.port = str(self.get_parameter("port").value)
+        self.bms = DalyBMS(address=int(self.get_parameter("address").value))
+        self.bms.connect(self.port)
+        self.get_logger().info(f"BMS node: serial port {self.port} opened (the BMS itself may still be silent)")
+        self._silent_count = 0
 
         self.diagnostic_publisher = self.create_publisher(
             DiagnosticArray, "diagnostics", 10
@@ -47,10 +54,31 @@ class BMSNode(Node):
     def timer_callback(self):
 
         try:
-            soc = self.bms.get_soc() or {}
+            soc = self.bms.get_soc()
         except Exception as e:
             self.get_logger().error(f"BMS read failed: {e}")
+            soc = None
+
+        if not soc or "total_voltage" not in soc:
+            # No answer: say so instead of publishing 0 V / 0 A / 0 % (looks like a real reading).
+            self._silent_count += 1
+            if self._silent_count in (1, 10) or self._silent_count % 60 == 0:
+                self.get_logger().error(
+                    f"No answer from the BMS on {self.port} ({self._silent_count} reads)")
+            diag_msg = DiagnosticArray()
+            diag_msg.header.stamp = self.get_clock().now().to_msg()
+            for name in ("Battery: Current", "Battery: Voltage", "Battery: Percentage"):
+                st = DiagnosticStatus()
+                st.name = name
+                st.level = DiagnosticStatus.ERROR
+                st.message = f"no answer from BMS on {self.port}"
+                st.values = [KeyValue(key="bms_answer", value="none"), KeyValue(key="port", value=self.port)]
+                diag_msg.status.append(st)
+            self.diagnostic_publisher.publish(diag_msg)
             return
+        if self._silent_count:
+            self.get_logger().info(f"BMS answers again on {self.port} after {self._silent_count} silent reads")
+            self._silent_count = 0
 
         voltage = float(soc.get("total_voltage", 0.0))
         current = float(soc.get("current", 0.0))

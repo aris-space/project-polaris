@@ -395,7 +395,7 @@ def generate_launch_description():
             calibration_monitor_node,
             heading_check_node,
             dvl_launch,
-            keller_launch,
+            # keller_launch,  # disabled for now: the BMS uses the Keller RS485 adapter (/dev/keller)
             usb_cam_launch,
             uwgpsg2_launch,
             water_sos_launch,
