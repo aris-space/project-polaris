@@ -261,6 +261,8 @@ def classify_exit(mode: str, stop: str, exit_code: Optional[int], log: list) -> 
     text = '\n'.join(log or [])
     if stop == 'abort':
         return 'aborted', ''
+    if 'Local EKF speed implausible' in text:
+        return 'aborted', 'local EKF speed implausible: MANUAL, still armed'
     if stop == 'hold' or 'stopped by the operator' in text.lower() or 'Stopped before' in text:
         return 'stopped', ''
     if 'Pilot intervention' in text or 'Canceled (pilot intervention)' in text:

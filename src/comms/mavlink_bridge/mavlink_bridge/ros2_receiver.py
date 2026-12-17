@@ -20,7 +20,7 @@ from config_pkg.constants import Logs, Comms, Ports
 os.environ["MAVLINK20"] = "1"
 from pymavlink import mavutil
 from std_msgs.msg import String
-from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, Int16MultiArray
+from std_msgs.msg import Bool, Empty, Float32, Float32MultiArray, Float64, Int16MultiArray
 from mavros_msgs.msg import OverrideRCIn, State
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu, NavSatFix
@@ -33,6 +33,12 @@ from ublox_ubx_msgs.msg import UBXNavHPPosLLH
 from rclpy.parameter import Parameter as RclpyParameter
 from .pid_param_map import PID_PARAM_MAP, normalize_mavlink_param_id
 from .connection import connect as mavlink_connect
+from ekf_localization_pkg.speed_gate import (
+    DEFAULT_MAX_SPEED_MPS,
+    DEFAULT_RECOVER_AFTER_S,
+    DEFAULT_TRIP_AFTER_S,
+    SpeedGate,
+)
 
 log_dir = os.path.expanduser(Logs.LOG_DIR)
 os.makedirs(log_dir, exist_ok=True)
@@ -302,6 +308,17 @@ class MavlinkBridgeReceiver(Node):
         self.declare_parameter("extnav_yaw_mismatch_warn_deg", 10.0)
         # Mismatch above warn_deg that has not shrunk for this long -> "latched" + reboot warning.
         self.declare_parameter("extnav_yaw_mismatch_reboot_s", 20)
+        # Local-EKF speed plausibility (ekf_localization_pkg/speed_gate.py). An over-limit sample
+        # is never forwarded. Over the limit for trip_after_s = tripped: external nav paused and,
+        # if armed in GUIDED, mission task aborted + MANUAL, still armed (EK3_SRC1_POSZ 6: without
+        # external nav ArduSub has no depth either, so GUIDED / ALT_HOLD cannot be used).
+        # <= 0 disables it.
+        self.declare_parameter("local_max_speed_mps", DEFAULT_MAX_SPEED_MPS)
+        self.declare_parameter("local_speed_trip_after_s", DEFAULT_TRIP_AFTER_S)
+        self.declare_parameter("local_speed_recover_after_s", DEFAULT_RECOVER_AFTER_S)
+        self._speed_gate = SpeedGate()
+        self._trip_manual_pending = False  # MANUAL requested, heartbeat still says GUIDED
+        self._abort_task_pub = self.create_publisher(Empty, "/mission/abort_task", 10)
         self._imu_corr_yaw = None          # (yaw ENU rad, monotonic t)
         self._yaw_offset_deg = None        # latest /imu_yaw_correction/yaw_offset_deg
         self._cal_ok_offset_deg = None     # offset applied by the last ok calibration
@@ -470,6 +487,9 @@ class MavlinkBridgeReceiver(Node):
             self.get_logger().info("Sent STABILIZE mode command")
             self._file_logger.info("Sent STABILIZE mode command")
         elif msg.data == "GUIDED":
+            if self._speed_gate.tripped:
+                self.get_logger().warn(f"GUIDED refused: {self._speed_gate.reason}")
+                return
             mode_id = 4
             self.port.mav.set_mode_send(
                 self.port.target_system,
@@ -630,6 +650,46 @@ class MavlinkBridgeReceiver(Node):
             return True
         return self._cal_ok_offset_deg is not None and abs(self._cal_ok_offset_deg - off) < 1e-3
 
+    def _update_speed_gate(self, msg) -> bool:
+        """Feed the speed gate; handle trip and recovery. True if this sample may be forwarded."""
+        g = self._speed_gate
+        g.max_speed = float(self.get_parameter("local_max_speed_mps").value)
+        g.trip_after_s = float(self.get_parameter("local_speed_trip_after_s").value)
+        g.recover_after_s = float(self.get_parameter("local_speed_recover_after_s").value)
+        was_tripped = g.tripped
+        v = msg.twist.twist.linear
+        ok = g.update((v.x, v.y, v.z), msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9)
+        if g.tripped and not was_tripped:
+            text = (f"SPEED TRIP: {g.reason}. External nav paused. Restart the EKF before the "
+                    "next mission.")
+            self.get_logger().error(text)
+            self._file_logger.error(text)
+            # Before MANUAL: the mission scripts must know the reason when GUIDED ends.
+            self._extnav_forwarding = False
+            self._extnav_block_reason = g.reason
+            self._publish_extnav_status()
+            self._leave_guided_on_trip()
+        elif was_tripped and not g.tripped:
+            # The position may have moved far: tell EKF3 that the frame was reset.
+            self._odom_reset_counter = (self._odom_reset_counter + 1) % 256
+            self.get_logger().warn(
+                "Local EKF speed plausible again; "
+                f"reset_counter={self._odom_reset_counter}. The mode is left to the pilot."
+            )
+        return ok
+
+    def _leave_guided_on_trip(self) -> None:
+        """Armed GUIDED during a trip: abort the mission task and send MANUAL (never disarm)."""
+        if not self._fc_guided_armed:
+            self._trip_manual_pending = False
+            return
+        if not (self._speed_gate.tripped or self._trip_manual_pending):
+            return
+        self._trip_manual_pending = True
+        self.get_logger().error("Speed trip in armed GUIDED: MANUAL, still ARMED — pilot takes over")
+        self._abort_task_pub.publish(Empty())
+        self.mode_selection_cb(String(data="MANUAL"))
+
     def _extnav_gate(self, msg) -> bool:
         """True if this local-odometry message may be forwarded to the Pixhawk."""
         now = time.monotonic()
@@ -645,7 +705,9 @@ class MavlinkBridgeReceiver(Node):
             self._odom_first_rx = now
             self._settle_since = None
             self._extnav_settled = False
+            self._speed_gate.reset()
         self._odom_last_rx = now
+        speed_ok = self._update_speed_gate(msg)
 
         if not self._extnav_settled:
             imu = self._imu_corr_yaw
@@ -671,7 +733,9 @@ class MavlinkBridgeReceiver(Node):
                 )
 
         reason = ""
-        if not self._extnav_settled:
+        if not self._speed_gate.healthy:
+            reason = self._speed_gate.reason
+        elif not self._extnav_settled:
             reason = "local EKF not settled (yaw vs /imu/data_corrected)"
         elif (bool(self.get_parameter("extnav_require_heading_calibration").value)
               and not self._heading_calibrated()):
@@ -686,10 +750,11 @@ class MavlinkBridgeReceiver(Node):
                 self.get_logger().warn(f"External nav -> Pixhawk: PAUSED — {reason}")
             self._extnav_forwarding = forward
         self._extnav_block_reason = reason
-        return forward
+        return forward and speed_ok
 
     def _extnav_status_cb(self) -> None:
         """1 Hz: publish gate state; warn if the Pixhawk's yaw disagrees with ours."""
+        self._leave_guided_on_trip()  # repeats MANUAL until the heartbeat confirms it
         now = time.monotonic()
         fc, sent = self._fc_yaw, self._sent_yaw
         self._yaw_mismatch_deg = None
@@ -735,6 +800,11 @@ class MavlinkBridgeReceiver(Node):
                 self._yaw_state = "ok"
         else:
             self._yaw_state = None
+        self._publish_extnav_status()
+
+    def _publish_extnav_status(self) -> None:
+        now = time.monotonic()
+        speed = self._speed_gate.speed
         odom_age = None if self._odom_last_rx is None else now - self._odom_last_rx
         self._extnav_status_pub.publish(String(data=json.dumps(dict(
             forwarding=self._extnav_forwarding,
@@ -747,6 +817,9 @@ class MavlinkBridgeReceiver(Node):
             yaw_mismatch_s=self._yaw_mismatch_count,
             yaw_state=self._yaw_state,
             reset_counter=self._odom_reset_counter,
+            speed_tripped=self._speed_gate.tripped,
+            local_speed_mps=(None if speed is None or not math.isfinite(speed)
+                             else round(speed, 2)),
         ))))
 
     def ekf_odom_cb(self, msg):

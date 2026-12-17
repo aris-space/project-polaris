@@ -78,6 +78,22 @@ This topic carries the output of the companion computer's own EKF, which fuses a
 | `VISO_TYPE` | `1` | Enable visual odometry input. `1` = MAVLink. |
 | `EK3_VISION_DELAY_MS` | e.g. `80` | Expected vision pipeline latency in ms. Tune to match actual delay. |
 
+#### Speed trip: implausible local EKF speed
+
+A message whose speed is above `local_max_speed_mps` (3.0) is never forwarded. Above it for
+`local_speed_trip_after_s` (0.5 s), the bridge **trips**:
+
+- external nav to the Pixhawk is paused; `/mavlink_bridge/extnav_status` shows `speed_tripped: true`;
+- if armed in GUIDED: `/mission/abort_task`, then **MANUAL, still ARMED**. The pilot must take over:
+  with `EK3_SRC1_POSZ 6` ArduSub has no depth without external nav, so do not use ALT_HOLD either;
+- `GUIDED` on `/pixhawk/mode_cmd` is refused.
+
+After `local_speed_recover_after_s` (2 s) within the limit, forwarding resumes with a new
+`reset_counter`. The mode is not changed back. **Restart the EKF before the next mission**: the local
+position may have moved, and bad pressure or DVL data also goes into the global EKF. In the sim
+(false pressure for 6 s, 2026-12-17) neither filter had recovered 12 s later. `local_max_speed_mps <= 0` disables the check. The three
+parameters belong to `/ros2_receiver` and can be changed while it runs.
+
 ---
 
 ### Stream Rate Defaults (fallback)

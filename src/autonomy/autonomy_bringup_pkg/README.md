@@ -97,6 +97,9 @@ commands above, as child processes. Their output goes to
     A goal started elsewhere is canceled directly.
   - **Abort** sends SIGINT (the scripts' Ctrl-C path: cancel, MANUAL, disarm). It also
     publishes MANUAL + disarm itself, so it also ends the hold after a go-to.
+- **Speed trip.** If the bridge reports an implausible local EKF speed (see the `mavlink_bridge`
+  README), the run ends in MANUAL but **stays armed** for the pilot, unlike Abort or a pilot
+  intervention.
 - **Progress.** `/mission/progress` (`custom_msgs/MissionProgress`, latched, 2 Hz) carries:
   - state, current waypoint, reached / missed;
   - the distance to the waypoint, and the executor's phase (from `/mission/task_state`)

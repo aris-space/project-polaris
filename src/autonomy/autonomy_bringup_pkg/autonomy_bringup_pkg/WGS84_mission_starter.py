@@ -38,6 +38,7 @@ from autonomy_bringup_pkg.nav2_ready_wait import wait_for_waypoint_follower_acti
 from autonomy_bringup_pkg.pixhawk_ready_wait import (
     PixhawkState,
     ensure_armed_and_mode_guided,
+    make_extnav_callback,
     make_heartbeat_callback,
     mode_matches,
 )
@@ -53,6 +54,13 @@ class SendGoalResult(Enum):
     # Stopped by the operator (SIGUSR1, mission_control "Stop -> hold"): goal canceled, vehicle
     # left armed + GUIDED so the mavlink-bridge watchdog holds position and depth.
     STOPPED = 4
+    # The bridge reported an implausible local EKF speed and switched to MANUAL. The vehicle must
+    # stay ARMED for the pilot: never disarm on this result.
+    TRIPPED = 5
+
+
+# Parsed by mission_progress.classify_exit.
+SPEED_TRIP_TEXT = 'Local EKF speed implausible'
 
 
 class StopAndHold(Exception):
@@ -241,11 +249,17 @@ def send_goal(executor, action_client, send_goal_msg, node, mode_pub, arm_pub,
         # it still has an active goal, causing it to crash (service unreachable)
         # and leaving all other Nav2 nodes stuck in ACTIVE.
         _cancel_sent = False
+        if hb_state is not None:
+            hb_state.speed_tripped = False  # only trips from here on
         _deadline = time.time() + 3600.0
         while rclpy.ok() and not result_future.done() and time.time() < _deadline:
             executor.spin_once(timeout_sec=0.1)
             if hb_state is not None and not _cancel_sent:
-                if not hb_state.armed or not mode_matches(hb_state.mode, 'GUIDED'):
+                if hb_state.speed_tripped:
+                    print(f'>>> {SPEED_TRIP_TEXT}; canceling mission goal <<<')
+                    _cancel_sent = True
+                    goal_handle.cancel_goal_async()
+                elif not hb_state.armed or not mode_matches(hb_state.mode, 'GUIDED'):
                     reasons = []
                     if not hb_state.armed:
                         reasons.append('disarmed')
@@ -255,6 +269,10 @@ def send_goal(executor, action_client, send_goal_msg, node, mode_pub, arm_pub,
                           'canceling mission goal before Nav2 deactivates <<<')
                     _cancel_sent = True
                     goal_handle.cancel_goal_async()
+
+        # Before the goal status: after a trip Nav2 may report canceled, aborted or missed.
+        if hb_state is not None and hb_state.speed_tripped:
+            return SendGoalResult.TRIPPED
 
         if not result_future.done():
             print('Timeout waiting for mission result (Nav2 unreachable?)')
@@ -369,6 +387,9 @@ def main() -> None:
             make_heartbeat_callback(hb_state),
             10,
         )
+        node.create_subscription(
+            String, '/mavlink_bridge/extnav_status', make_extnav_callback(hb_state), 10
+        )
 
         # Two paths:
         #   1. Default — the active mission latched on /mission/active by
@@ -445,8 +466,12 @@ def main() -> None:
             print('>>> Post-cancel flush (MANUAL + disarm) <<<')
             publish_manual_and_spin(executor, node, mode_pub, spins=15)
             publish_disarm_and_spin(executor, node, arm_pub, spins=20)
+        elif mission_result == SendGoalResult.TRIPPED and rclpy.ok():
+            publish_manual_and_spin(executor, node, mode_pub, spins=15)
 
-        if mission_result == SendGoalResult.STOPPED:
+        if mission_result == SendGoalResult.TRIPPED:
+            print(f'>>> {SPEED_TRIP_TEXT}: mission ended, MANUAL, still ARMED. Pilot takes over. <<<')
+        elif mission_result == SendGoalResult.STOPPED:
             print('>>> Mission stopped by the operator: HOLDING position (armed + GUIDED) <<<')
         elif mission_result == SendGoalResult.MISSED:
             print('>>> Mission ended; NOT all waypoints were reached <<<')

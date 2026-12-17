@@ -43,9 +43,11 @@ from autonomy_bringup_pkg.nav2_ready_wait import wait_for_waypoint_follower_acti
 from autonomy_bringup_pkg.pixhawk_ready_wait import (
     PixhawkState,
     ensure_armed_and_mode_guided,
+    make_extnav_callback,
     make_heartbeat_callback,
 )
 from autonomy_bringup_pkg.WGS84_mission_starter import (
+    SPEED_TRIP_TEXT,
     SendGoalResult,
     StopAndHold,
     install_stop_and_hold,
@@ -135,6 +137,8 @@ def main() -> None:
         hb_state = PixhawkState()
         node.create_subscription(PixhawkHeartbeat, '/pixhawk/heartbeat',
                                  make_heartbeat_callback(hb_state), 10)
+        node.create_subscription(String, '/mavlink_bridge/extnav_status',
+                                 make_extnav_callback(hb_state), 10)
 
         # Latest map-frame odometry, for replacing the target z with the current depth.
         # BEST_EFFORT-compatible QoS (works with RELIABLE and BEST_EFFORT publishers).
@@ -273,6 +277,9 @@ def main() -> None:
             print('>>> Goal failed; disarm + MANUAL <<<')
             publish_manual_and_spin(executor, node, mode_pub, spins=20)
             publish_disarm_and_spin(executor, node, arm_pub, spins=20)
+        elif result == SendGoalResult.TRIPPED:
+            publish_manual_and_spin(executor, node, mode_pub, spins=15)
+            print(f'>>> {SPEED_TRIP_TEXT}: goal ended, MANUAL, still ARMED. Pilot takes over. <<<')
         elif result == SendGoalResult.STOPPED:
             print('>>> Stopped by the operator: HOLDING where the vehicle is (armed + GUIDED) <<<')
         elif result == SendGoalResult.CANCELED and rclpy.ok():
