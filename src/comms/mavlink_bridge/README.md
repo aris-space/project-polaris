@@ -57,7 +57,7 @@ No additional parameters needed — the bridge explicitly requests `SCALED_PRESS
 
 ### Attitude — `/pixhawk/attitude_quaternion`
 
-Comes from `ATTITUDE_QUATERNION` (msg ID 31). The bridge requests this at 50 Hz on startup.
+Comes from `ATTITUDE_QUATERNION` (msg ID 31). The bridge requests this at 20 Hz on startup.
 
 | Parameter | Value | Description |
 |---|---|---|
@@ -100,7 +100,7 @@ Replace `SR0_*` with `SR1_*` / `SR2_*` if the bridge connects on a different GCS
 | Topic | Type | MAVLink Source | Rate |
 |---|---|---|---|
 | `/pixhawk/heartbeat` | `mavros_msgs/State` | `HEARTBEAT` (0) | 1 Hz |
-| `/pixhawk/attitude_quaternion` | `geometry_msgs/Quaternion` | `ATTITUDE_QUATERNION` (31) | 50 Hz |
+| `/pixhawk/attitude_quaternion` | `geometry_msgs/Quaternion` | `ATTITUDE_QUATERNION` (31) | 20 Hz |
 | `/pixhawk/scaled_pressure` | `sensor_msgs/FluidPressure` | `SCALED_PRESSURE2` (137) | 50 Hz |
 | `/pixhawk/battery` | `sensor_msgs/BatteryState` | `BATTERY_STATUS` (147) | ~1 Hz |
 | `/pixhawk/battery_consumed` | `std_msgs/Float32` | `BATTERY_STATUS` (147) | ~1 Hz |
