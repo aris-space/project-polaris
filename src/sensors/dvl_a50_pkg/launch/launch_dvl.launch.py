@@ -162,7 +162,12 @@ def _launch_setup(context, *args, **kwargs):
                 # Plausibility gate on 4-beam samples (see odometry_covariance_node.py):
                 # |v| cap and jump vs last accepted sample -> no-lock. Real max |v| in
                 # 2026 bags 0.71 m/s, real |dv| <= 0.81 m/s; glitches >= 1.7 m/s.
-                "max_speed": 0.9,
+                # max_speed was 0.9 until 2026-12-17: it also dropped correct samples above
+                # 0.9 m/s. At 3.0 only the jump check stops the known glitches (1.7-2 m/s).
+                # IF DVL FILTERING FAILS (EKF velocity jumps, position steps), set it back to
+                # 1.2 first; see "If DVL filtering fails" in docs/LOCALISATION_GLITCH_FIX.md.
+                # Keep the default in odometry_covariance_node.py equal (the sim uses it).
+                "max_speed": 3.0,
                 "max_velocity_jump": 0.5,
                 "max_acceleration": 2.0,
                 "max_velocity_jump_limit": 1.0,
